@@ -1,5 +1,12 @@
 {
   "projects": {
     "default": "smashburguerafogados-ae50a"
+  },
+  "targets": {
+    "smashburguerafogados-ae50a": {
+      "hosting": {
+        "mesa": ["smashburguerafogados-mesa"]
+      }
+    }
   }
 }

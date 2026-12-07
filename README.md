@@ -159,3 +159,21 @@ License: public domain (`{{PD-self}}`). The copyright holder released the work i
 `orders`: a signed-in customer may create an order only for their own uid with `status: "novo"`, read only their own orders, and change only `status` from `enviado` to `finalizado`. An admin reads and updates every order.
 
 Publish the file before expecting the live menu, orders and the board to work. The admin board listens to the whole `orders` collection. That read is its own rule in `firestore.rules`; until this file is published in the Firebase console, the board shows "Não foi possível carregar os pedidos." The sample cardápio remains if the catalog read fails.
+
+## App de mesa (QR Code do salão)
+
+A second app, separate from delivery, for orders at the table. Same Firebase project, its own collections (`tableConfig`, `tableSessions`, `tabs`, `tabCodes`, `tables`, `tableOrders`), its own build and its own Firebase Hosting site (target `mesa`, default site `smashburguerafogados-mesa`). Delivery has no link to it.
+
+```bash
+npm run dev:mesa       # http://127.0.0.1:5174/ (customer) and /admin (panel)
+npm run build:mesa     # dist-mesa/
+npm run test:rules     # firestore.rules on the Firestore emulator (needs Java 21)
+```
+
+The customer scans the salon QR (`/?t=<token>`), types a name (anonymous login) and takes the lowest free table or joins the queue. Each phone may order for 30 minutes from its scan, timed by the server clock in the rules. A table that never ordered is released 30 minutes after sitting. Others join a table with its number and 4-digit code. The panel at `/admin` (same admin login) sets the open tables, generates the QR, accepts orders, answers bill requests and closes the atendimento, which goes to `faturamento` with `origem: 'mesa'`.
+
+Anonymous logins cannot read or write any delivery collection.
+
+The workflow `.github/workflows/mesa.yml` builds the app and runs the rules on the emulator. It deploys only on `main` once the `FIREBASE_SERVICE_ACCOUNT_MESA` secret exists. The repository variable `MESA_SITE_ID` overrides the site id.
+
+Local run against the emulators: `VITE_MESA_EMULATOR=1 npm run dev:mesa` with the auth (9099) and Firestore (8080) emulators started.
