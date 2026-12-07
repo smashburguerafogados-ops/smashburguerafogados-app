@@ -97,14 +97,15 @@ function freeSlotWrite(batch: ReturnType<typeof writeBatch>, tab: Tab, slots: Ta
 }
 
 /**
- * Ends the atendimento: the table frees up, the total stays on the closed
- * atendimento, and faturamento gets it once, as origem 'mesa'.
+ * Ends the atendimento: the table frees up, the total, the payment and the
+ * names stay on the closed atendimento, and faturamento gets it once, as origem 'mesa'.
  */
 export async function closeTab(
   tab: Tab,
   slots: TableSlot[],
   totalCents: number,
   paidWith: string,
+  names: string[],
   now = Date.now(),
 ): Promise<void> {
   const batch = writeBatch(db)
@@ -113,6 +114,7 @@ export async function closeTab(
     totalCents,
     closedAt: serverTimestamp(),
     paidWith,
+    names,
     billAck: true,
   })
   freeSlotWrite(batch, tab, slots)

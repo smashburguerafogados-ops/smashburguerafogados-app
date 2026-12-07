@@ -18,6 +18,8 @@ export type Tab = {
   totalCents: number
   closedAtMs: number | null
   paidWith: string
+  /** Names saved when the admin closed the atendimento. Empty while open. */
+  names: string[]
 }
 
 /** tables/{number}: which atendimento sits there. An empty tabId is a free table. */
@@ -231,4 +233,21 @@ export function formatDayClock(ms: number | null): string {
 export function formatLeft(ms: number): string {
   const minutes = Math.ceil(ms / 60_000)
   return minutes <= 1 ? 'menos de 1 min' : `${minutes} min`
+}
+
+/**
+ * Who is at the atendimento. A closed one shows the names saved when it closed.
+ * Open ones list the phones attached to it (host first), then anyone who only
+ * appears on an order, so a name survives a new scan by the same phone.
+ */
+export function tabNames(tab: Tab, sessions: TableSession[], orders: TableOrder[]): string[] {
+  if (tab.state === 'fechado' && tab.names.length > 0) return tab.names
+  const byUid = new Map<string, string>()
+  const members = sessions.filter((session) => session.tabId === tab.id && session.name)
+  members.sort((a, b) => (a.uid === tab.hostUid ? -1 : b.uid === tab.hostUid ? 1 : 0))
+  for (const session of members) byUid.set(session.uid, session.name)
+  for (const order of orders) {
+    if (order.tabId === tab.id && order.customerName && !byUid.has(order.customerId)) byUid.set(order.customerId, order.customerName)
+  }
+  return [...byUid.values()]
 }

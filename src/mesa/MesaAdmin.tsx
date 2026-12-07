@@ -34,6 +34,7 @@ import {
   pendingOrders,
   queue,
   scanUrl,
+  tabNames,
   tabTotal,
   tableFree,
   byId,
@@ -142,11 +143,9 @@ function AdminLogin() {
   )
 }
 
-/** Names at an atendimento, host first. */
-function namesOf(tab: Tab, sessions: TableSession[]): string {
-  const members = sessions.filter((session) => session.tabId === tab.id && session.name)
-  members.sort((a, b) => (a.uid === tab.hostUid ? -1 : b.uid === tab.hostUid ? 1 : 0))
-  return members.map((session) => session.name).join(', ')
+/** Names at an atendimento, host first, kept after it closes. */
+function namesOf(tab: Tab, sessions: TableSession[], orders: TableOrder[]): string {
+  return tabNames(tab, sessions, orders).join(', ')
 }
 
 function placeOf(tab: Tab | undefined, position: number): string {
@@ -158,7 +157,7 @@ function placeOf(tab: Tab | undefined, position: number): string {
 type CloseDialogProps = {
   tab: Tab
   orders: TableOrder[]
-  names: string
+  names: string[]
   onClose: () => void
   onDone: (paidWith: string) => Promise<void>
 }
@@ -188,7 +187,7 @@ function CloseDialog({ tab, orders, names, onClose, onDone }: CloseDialogProps) 
     <Overlay label={`Encerrar ${placeOf(tab, 0)}`} onClose={onClose} variant="popup">
       <p className="eyebrow">Encerrar atendimento</p>
       <h2>{placeOf(tab, 0)}</h2>
-      {names && <p className="muted">{names}</p>}
+      {names.length > 0 && <p className="muted">{names.join(', ')}</p>}
       {counted.length === 0 ? (
         <p className="muted">Nenhum pedido aceito. Encerrar libera a mesa sem lançar valor.</p>
       ) : (
@@ -198,6 +197,7 @@ function CloseDialog({ tab, orders, names, onClose, onDone }: CloseDialogProps) 
               <li key={`${order.id}-${index}`}>
                 <span>
                   {item.qty}× {item.name}
+                  {order.customerName && <em data-testid="close-item-author"> · {order.customerName}</em>}
                 </span>
                 <span>{formatPrice(item.priceCents * item.qty)}</span>
               </li>
@@ -535,7 +535,7 @@ function Panel({ user }: PanelProps) {
                     <span className="muted">{closedNow ? 'Fechada' : 'Livre'}</span>
                   ) : (
                     <>
-                      <span>{namesOf(tab, sessions) || 'Ocupada'}</span>
+                      <span>{namesOf(tab, sessions, ordersOf(tab.id)) || 'Ocupada'}</span>
                       <span className="muted">
                         Desde {formatClock(tab.seatedAtMs)} · {tabOrders.length} {tabOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
                         {formatPrice(tabTotal(tabOrders))}
@@ -562,7 +562,7 @@ function Panel({ user }: PanelProps) {
             <ol className="mesa-admin__list">
               {line.map((tab, index) => (
                 <li key={tab.id}>
-                  <strong>{index + 1}º</strong> {namesOf(tab, sessions) || 'Cliente'} · desde {formatClock(tab.openedAtMs)} ·{' '}
+                  <strong>{index + 1}º</strong> {namesOf(tab, sessions, ordersOf(tab.id)) || 'Cliente'} · desde {formatClock(tab.openedAtMs)} ·{' '}
                   {ordersOf(tab.id).length} {ordersOf(tab.id).length === 1 ? 'pedido' : 'pedidos'}
                 </li>
               ))}
@@ -591,7 +591,7 @@ function Panel({ user }: PanelProps) {
                     <div className="mesa-admin__order-head">
                       <strong>{placeOf(tab, positionOf(tab))}</strong>
                       <span>
-                        {namesOf(tab, sessions)} · pediu às {formatClock(tab.billRequestedAtMs)}
+                        {namesOf(tab, sessions, ordersOf(tab.id))} · pediu às {formatClock(tab.billRequestedAtMs)}
                       </span>
                     </div>
                     <p className="mesa-admin__total">Total {formatPrice(tabTotal(ordersOf(tab.id)))}</p>
@@ -627,7 +627,7 @@ function Panel({ user }: PanelProps) {
                 <li key={tab.id}>
                   <strong>{placeOf(tab, 0)}</strong> · {formatDayClock(tab.closedAtMs)} · {formatPrice(tab.totalCents)}
                   {tab.paidWith ? ` · ${PAYMENT_LABEL[tab.paidWith] ?? tab.paidWith}` : ''}
-                  {namesOf(tab, sessions) ? ` · ${namesOf(tab, sessions)}` : ''}
+                  {namesOf(tab, sessions, ordersOf(tab.id)) ? ` · ${namesOf(tab, sessions, ordersOf(tab.id))}` : ''}
                 </li>
               ))}
             </ul>
@@ -689,9 +689,11 @@ function Panel({ user }: PanelProps) {
         <CloseDialog
           tab={closing}
           orders={ordersOf(closing.id)}
-          names={namesOf(closing, sessions)}
+          names={tabNames(closing, sessions, ordersOf(closing.id))}
           onClose={() => setClosing(null)}
-          onDone={(paidWith) => closeTab(closing, slots, tabTotal(ordersOf(closing.id)), paidWith)}
+          onDone={(paidWith) =>
+            closeTab(closing, slots, tabTotal(ordersOf(closing.id)), paidWith, tabNames(closing, sessions, ordersOf(closing.id)))
+          }
         />
       )}
       {refusing && (
