@@ -23,6 +23,7 @@ import {
   queue,
   queuePosition,
   scanChoice,
+  QR_ORIGIN,
   scanUrl,
   seatings,
   sessionLeftMs,
@@ -234,6 +235,11 @@ describe('codes and QR', () => {
     expect(makeToken()).not.toBe(makeToken())
     expect(scanUrl('https://smashburguerafogados-mesa.web.app/', token)).toBe(`https://smashburguerafogados-mesa.web.app/?t=${token}`)
     expect(scanUrl('https://smashburguerafogados-mesa.web.app', token, 4)).toBe(`https://smashburguerafogados-mesa.web.app/?t=${token}&m=4`)
+  })
+
+  it('prints the QR with the fixed table site address, whatever page shows the sheet', () => {
+    expect(QR_ORIGIN).toBe('https://smashburguerafogados-mesa.web.app')
+    expect(scanUrl(QR_ORIGIN, 'abc', 3)).toBe('https://smashburguerafogados-mesa.web.app/?t=abc&m=3')
   })
 
   it('says the QR changed only when the admin generated one after the scan', () => {

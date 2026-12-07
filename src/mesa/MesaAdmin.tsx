@@ -5,8 +5,8 @@ import { Overlay } from '../components/Overlay'
 import { mapAuthError } from '../lib/errors'
 import { formatPrice } from '../lib/money'
 import { applyDocumentTheme } from '../lib/theme'
-import { auth, authReady, db } from './firebase'
-import { seatFromQueue, watchSalon, watchStatus, watchTables, type SalonStatus, type StaffCall } from './data'
+import { auth, authReady, db } from '../lib/firebase'
+import type { SalonStatus, StaffCall } from './shared'
 import { watchRemoteCatalog } from '../lib/remoteCatalog'
 import { useOnline } from './useOnline'
 import {
@@ -25,20 +25,25 @@ import {
   saveOpenTables,
   savePrices,
   saveTableAppOpen,
+  seatFromQueue,
   setOrdered,
   setTableOrderStatus,
   watchAccessToken,
   watchCalls,
   watchOrdersSince,
   watchPrices,
+  watchSalon,
   watchSessionsSince,
+  watchStatus,
   watchTabCodes,
+  watchTables,
   watchTabsSince,
 } from './adminData'
 import { useAlarm } from './alerts'
 import {
   ADMIN_STATUS,
   PAYMENT_LABEL,
+  QR_ORIGIN,
   bySlot,
   canReopen,
   countsAsRevenue,
@@ -844,7 +849,7 @@ function Panel({ user }: PanelProps) {
         <QrSheet
           token={token}
           openTables={openTables}
-          origin={window.location.origin}
+          origin={QR_ORIGIN}
           busy={busy === 'token'}
           onNewToken={() => void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')}
           onClose={() => setQrOpen(false)}

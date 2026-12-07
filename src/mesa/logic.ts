@@ -256,6 +256,13 @@ export function makeToken(bytes: Uint8Array = crypto.getRandomValues(new Uint8Ar
   return Array.from(bytes, (byte) => TOKEN_CHARS[byte % TOKEN_CHARS.length]).join('')
 }
 
+/**
+ * Where the printed QR Codes point. A fixed address, not the page the admin
+ * happens to be open on, so the printed sheets survive any change of host.
+ * VITE_MESA_QR_ORIGIN only exists for local runs.
+ */
+export const QR_ORIGIN: string = import.meta.env.VITE_MESA_QR_ORIGIN || 'https://smashburguerafogados-mesa.web.app'
+
 /** The address printed in a QR Code. Table 0 is the entrance one (next free table or the queue). */
 export function scanUrl(origin: string, token: string, table = 0): string {
   const base = `${origin.replace(/\/$/, '')}/?t=${encodeURIComponent(token)}`

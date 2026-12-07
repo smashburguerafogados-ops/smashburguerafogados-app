@@ -13,9 +13,29 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore'
-import { db } from './firebase'
-import { cleanName, parseCall, parseSession, parseTab, parseTableOrder, type StaffCall } from './data'
+import { db } from '../lib/firebase'
+import {
+  cleanName,
+  parseCall,
+  parseSession,
+  parseTab,
+  parseTableOrder,
+  seatFromQueue as seatFromQueueIn,
+  watchSalon as watchSalonIn,
+  watchStatus as watchStatusIn,
+  watchTables as watchTablesIn,
+  type SalonStatus,
+  type StaffCall,
+} from './shared'
 import { countsAsRevenue, type PriceList, type Tab, type TableOrder, type TableOrderStatus, type TableSession, type TableSlot } from './logic'
+
+/** The admin reads and writes with the delivery's login, whichever build runs the panel. */
+export const watchSalon = (onNext: (openTables: number) => void, onError: () => void) => watchSalonIn(db, onNext, onError)
+export const watchStatus = (onNext: (status: SalonStatus) => void, onError: () => void) =>
+  watchStatusIn(db, onNext, onError)
+export const watchTables = (onNext: (slots: TableSlot[]) => void, onError: () => void) =>
+  watchTablesIn(db, onNext, onError)
+export const seatFromQueue = (tabId: string, number: number) => seatFromQueueIn(db, tabId, number)
 
 type Data = Record<string, unknown>
 type Docs = { docs: Array<{ id: string; data: (options?: { serverTimestamps: 'estimate' }) => unknown }> }
