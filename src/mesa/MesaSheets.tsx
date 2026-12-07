@@ -18,7 +18,6 @@ export type TableView =
   | { kind: 'queue'; tab: Tab; position: number }
   | { kind: 'seated'; tab: Tab }
   | { kind: 'closed'; tab: Tab }
-  | { kind: 'lost'; tab: Tab }
 
 type TableCardProps = {
   view: TableView
@@ -52,11 +51,6 @@ export function TableCard({ view, code, leftMs, live, onOpen }: TableCardProps) 
         </>
       )}
       {view.kind === 'closed' && <p className="mesa-card__table">Atendimento encerrado. Obrigado!</p>}
-      {view.kind === 'lost' && (
-        <p className="mesa-card__code">
-          Sua mesa foi liberada porque nenhum pedido foi feito em 30 minutos. Escaneie o QR Code de novo para pegar outra.
-        </p>
-      )}
       {(view.kind === 'seated' || view.kind === 'queue') && (
         <p className={live ? 'mesa-card__time' : 'mesa-card__time is-over'} role="status">
           {live
@@ -64,11 +58,9 @@ export function TableCard({ view, code, leftMs, live, onOpen }: TableCardProps) 
             : 'Seu acesso de 30 minutos acabou. Para pedir mais, escaneie o QR Code de novo.'}
         </p>
       )}
-      {view.kind !== 'lost' && (
-        <button type="button" className="btn btn--ghost" onClick={onOpen}>
-          Meus pedidos e conta
-        </button>
-      )}
+      <button type="button" className="btn btn--ghost" onClick={onOpen}>
+        Meus pedidos e conta
+      </button>
     </section>
   )
 }

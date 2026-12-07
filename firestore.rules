@@ -96,10 +96,10 @@ rules_version = '2';
 // tabCodes/{tabId} is the 4-digit code that lets others join the table. Only
 // the host, the members and the admin read it.
 // tables/{number} points at the atendimento seated there. A table can be taken
-// when it has none, when that atendimento is closed, or when it never ordered
-// and was seated more than 30 minutes ago (released lazily by whoever takes
-// it). The queue order and "lowest free number" are kept by the apps; the
-// rules keep one atendimento per table and only open tables.
+// only when it has none or when that atendimento is closed (by the admin).
+// Time never frees a table: the 30 minutes only limit new orders. The queue
+// order and "lowest free number" are kept by the apps; the rules keep one
+// atendimento per table and only open tables.
 // tableOrders: a member with a live session creates an order for their own
 // atendimento with status 'enviado' while the shop is open. They read their
 // own orders and those of their atendimento, and may cancel their own while
@@ -490,9 +490,7 @@ service cloud.firestore {
     function tableFree() {
       return resource == null
         || resource.data.tabId == ''
-        || get(tabPath(resource.data.tabId)).data.state == 'fechado'
-        || (get(tabPath(resource.data.tabId)).data.ordered == false
-          && request.time > resource.data.seatedAt + duration.value(30, 'm'));
+        || get(tabPath(resource.data.tabId)).data.state == 'fechado';
     }
 
     function tableClaim(number) {

@@ -97,21 +97,11 @@ export function sessionLeftMs(session: Pick<TableSession, 'startedAtMs'> | null,
   return end === null ? 0 : Math.min(SESSION_MS, Math.max(0, end - now))
 }
 
-/** A seated atendimento that never ordered gives its table back 30 minutes after sitting down. */
-export function unusedExpired(tab: Tab, now: number): boolean {
-  if (tab.state !== 'mesa' || tab.ordered) return false
-  const since = tab.seatedAtMs ?? tab.openedAtMs
-  return now > since + SESSION_MS
-}
-
-/** Same test as the rules: no atendimento, a closed one, or one that never ordered in 30 minutes. */
-export function tableFree(slot: TableSlot | undefined, tabs: ReadonlyMap<string, Tab>, now: number): boolean {
+/** Same test as the rules: no atendimento, or one the admin closed. Time never frees a table. */
+export function tableFree(slot: TableSlot | undefined, tabs: ReadonlyMap<string, Tab>): boolean {
   if (!slot || !slot.tabId) return true
   const tab = tabs.get(slot.tabId)
-  if (!tab) return false
-  if (tab.state === 'fechado') return true
-  if (tab.ordered) return false
-  return now > (slot.seatedAtMs ?? tab.seatedAtMs ?? tab.openedAtMs) + SESSION_MS
+  return tab?.state === 'fechado'
 }
 
 export function byId(tabs: Tab[]): Map<string, Tab> {
@@ -123,12 +113,12 @@ export function bySlot(slots: TableSlot[]): Map<number, TableSlot> {
 }
 
 /** Open tables nobody holds, lowest number first. */
-export function freeTables(openTables: number, slots: TableSlot[], tabs: Tab[], now: number): number[] {
+export function freeTables(openTables: number, slots: TableSlot[], tabs: Tab[]): number[] {
   const slotMap = bySlot(slots)
   const tabMap = byId(tabs)
   const free: number[] = []
   for (let number = 1; number <= openTables; number += 1) {
-    if (tableFree(slotMap.get(number), tabMap, now)) free.push(number)
+    if (tableFree(slotMap.get(number), tabMap)) free.push(number)
   }
   return free
 }
@@ -153,44 +143,29 @@ export function queuePosition(tabs: Tab[], tabId: string, now: number): number {
 /** The table a newcomer may take now. Nobody skips the queue. */
 export function tableForNewcomer(openTables: number, slots: TableSlot[], tabs: Tab[], now: number): number | null {
   if (queue(tabs, now).length > 0) return null
-  return freeTables(openTables, slots, tabs, now)[0] ?? null
+  return freeTables(openTables, slots, tabs)[0] ?? null
 }
 
 export type Seating = { tab: Tab; table: number }
 
 /** First in line goes to the lowest free table, and so on while both last. */
 export function seatings(openTables: number, slots: TableSlot[], tabs: Tab[], now: number): Seating[] {
-  const free = freeTables(openTables, slots, tabs, now)
+  const free = freeTables(openTables, slots, tabs)
   return queue(tabs, now)
     .slice(0, free.length)
     .map((tab, index) => ({ tab, table: free[index] }))
 }
 
-/** Listeners answer one by one; a table and its atendimento can disagree for a moment after seating. */
-export const SEAT_GRACE_MS = 60_000
-
-/** A seated atendimento whose table now points somewhere else (released for not ordering). */
-export function tableLost(tab: Tab, slots: TableSlot[], now: number): boolean {
-  if (tab.state !== 'mesa') return false
-  if (now - (tab.seatedAtMs ?? tab.openedAtMs) < SEAT_GRACE_MS) return false
-  const slot = bySlot(slots).get(tab.table)
-  return !slot || slot.tabId !== tab.id
-}
-
 export type Housekeeping = {
-  /** Atendimentos to close: left the queue, or a table that never ordered. */
+  /** Atendimentos to close: waiters who left the queue. */
   expire: Tab[]
   /** Queue moves to free tables, after the expired ones are gone. */
   seat: Seating[]
 }
 
-/** What the admin panel does on its own: release unused tables, drop stale waiters, move the queue. */
+/** What the admin panel does on its own: drop stale waiters and move the queue onto free tables. */
 export function housekeeping(openTables: number, slots: TableSlot[], tabs: Tab[], now: number): Housekeeping {
-  const expire = tabs.filter(
-    (tab) =>
-      (tab.state === 'fila' && !waitingActive(tab, now)) ||
-      (tab.state === 'mesa' && !tab.ordered && (unusedExpired(tab, now) || tableLost(tab, slots, now))),
-  )
+  const expire = tabs.filter((tab) => tab.state === 'fila' && !waitingActive(tab, now))
   const gone = new Set(expire.map((tab) => tab.id))
   const remaining = tabs.map((tab) => (gone.has(tab.id) ? { ...tab, state: 'fechado' as const } : tab))
   return { expire, seat: seatings(openTables, slots, remaining, now) }

@@ -214,18 +214,18 @@ describe('taking a table', () => {
     await assertFails(batch.commit())
   })
 
-  it('releases a table that never ordered after 30 minutes, and keeps one that ordered', async () => {
+  it('never frees a table by time: old tables stay taken, with or without orders', async () => {
     await seed(async (db) => {
-      await setDoc(doc(db, 'tabs', 'old1'), { ...newTab('x', 'mesa', 1), openedAt: minutesAgo(31), seatedAt: minutesAgo(31) })
-      await setDoc(doc(db, 'tables', '1'), { number: 1, tabId: 'old1', seatedAt: minutesAgo(31) })
+      await setDoc(doc(db, 'tabs', 'old1'), { ...newTab('x', 'mesa', 1), openedAt: minutesAgo(300), seatedAt: minutesAgo(300) })
+      await setDoc(doc(db, 'tables', '1'), { number: 1, tabId: 'old1', seatedAt: minutesAgo(300) })
       await setDoc(doc(db, 'tabs', 'old2'), { ...newTab('y', 'mesa', 2), ordered: true, openedAt: minutesAgo(31), seatedAt: minutesAgo(31) })
       await setDoc(doc(db, 'tables', '2'), { number: 2, tabId: 'old2', seatedAt: minutesAgo(31) })
     })
-    await assertSucceeds(claimBatch(await scan('a1'), 'a1', 'tab1', 1))
+    await assertFails(claimBatch(await scan('a1'), 'a1', 'tab1', 1))
     await assertFails(claimBatch(await scan('a2'), 'a2', 'tab2', 2))
   })
 
-  it('keeps a fresh unused table for 30 minutes', async () => {
+  it('keeps a fresh unused table', async () => {
     await seed(async (db) => {
       await setDoc(doc(db, 'tabs', 'old1'), { ...newTab('x', 'mesa', 1), openedAt: minutesAgo(20), seatedAt: minutesAgo(20) })
       await setDoc(doc(db, 'tables', '1'), { number: 1, tabId: 'old1', seatedAt: minutesAgo(20) })
@@ -289,6 +289,22 @@ describe('table orders', () => {
       await updateDoc(doc(raw, 'tableSessions', 'a1'), { startedAt: minutesAgo(31) })
     })
     await assertFails(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1')))
+  })
+
+  it('keeps the table after 30 minutes without ordering: a new scan puts the guest back and orders work again', async () => {
+    const db = await scan('a1')
+    await claimBatch(db, 'a1', 'tab1', 1)
+    await seed(async (raw) => {
+      await updateDoc(doc(raw, 'tableSessions', 'a1'), { startedAt: minutesAgo(90) })
+      await updateDoc(doc(raw, 'tabs', 'tab1'), { seatedAt: minutesAgo(90) })
+      await updateDoc(doc(raw, 'tables', '1'), { seatedAt: minutesAgo(90) })
+    })
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1')))
+    await assertFails(claimBatch(await scan('a2'), 'a2', 'tab2', 1))
+    await assertSucceeds(
+      setDoc(doc(db, 'tableSessions', 'a1'), { name: 'Ana', token: TOKEN, startedAt: serverTimestamp(), tabId: 'tab1', joinCode: '' }),
+    )
+    await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1')))
   })
 
   it('stops every session when the admin rotates the QR token', async () => {

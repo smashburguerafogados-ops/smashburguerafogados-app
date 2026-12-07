@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
   SESSION_MS,
-  SEAT_GRACE_MS,
   freeTables,
   housekeeping,
   makeJoinCode,
@@ -15,7 +14,6 @@ import {
   sessionLive,
   tabTotal,
   tableForNewcomer,
-  tableLost,
   type Tab,
   type TableOrder,
   type TableSlot,
@@ -75,29 +73,30 @@ describe('session of 30 minutes from the scan', () => {
 describe('free tables', () => {
   it('gives the lowest open table nobody holds', () => {
     const tabs = [seated('a', 1)]
-    expect(freeTables(3, [slot(1, 'a')], tabs, T0 + MIN)).toEqual([2, 3])
+    expect(freeTables(3, [slot(1, 'a')], tabs)).toEqual([2, 3])
     expect(tableForNewcomer(3, [slot(1, 'a')], tabs, T0 + MIN)).toBe(2)
   })
 
   it('never offers a table above the open count', () => {
-    expect(freeTables(0, [], [], T0)).toEqual([])
-    expect(freeTables(2, [], [], T0)).toEqual([1, 2])
+    expect(freeTables(0, [], [])).toEqual([])
+    expect(freeTables(2, [], [])).toEqual([1, 2])
   })
 
   it('frees a table whose atendimento closed', () => {
     const tabs = [seated('a', 1, { state: 'fechado' })]
-    expect(freeTables(1, [slot(1, 'a')], tabs, T0 + MIN)).toEqual([1])
+    expect(freeTables(1, [slot(1, 'a')], tabs)).toEqual([1])
   })
 
-  it('frees an unused table 30 minutes after sitting, and keeps one that ordered', () => {
+  it('never frees a table by time, with or without orders; only closing frees it', () => {
     const tabs = [seated('a', 1), seated('b', 2, { ordered: true })]
     const slots = [slot(1, 'a'), slot(2, 'b')]
-    expect(freeTables(2, slots, tabs, T0 + 29 * MIN)).toEqual([])
-    expect(freeTables(2, slots, tabs, T0 + 31 * MIN)).toEqual([1])
+    expect(freeTables(2, slots, tabs)).toEqual([])
+    const closed = [seated('a', 1, { state: 'fechado' }), seated('b', 2, { ordered: true })]
+    expect(freeTables(2, slots, closed)).toEqual([1])
   })
 
   it('treats a table pointing at an atendimento not loaded yet as taken', () => {
-    expect(freeTables(1, [slot(1, 'ghost')], [], T0)).toEqual([])
+    expect(freeTables(1, [slot(1, 'ghost')], [])).toEqual([])
   })
 })
 
@@ -128,25 +127,29 @@ describe('queue', () => {
 })
 
 describe('housekeeping done by the admin panel', () => {
-  it('releases an unused table and seats the first in line there', () => {
+  it('keeps a seated table that never ordered, however long it waits', () => {
     const tabs = [seated('idle', 1), tab('w1', { openedAtMs: T0 + 10 * MIN, ordered: true })]
-    const plan = housekeeping(1, [slot(1, 'idle')], tabs, T0 + 31 * MIN)
-    expect(plan.expire.map((entry) => entry.id)).toEqual(['idle'])
-    expect(plan.seat.map((move) => [move.tab.id, move.table])).toEqual([['w1', 1]])
-  })
-
-  it('leaves busy tables and live waiters alone', () => {
-    const tabs = [seated('busy', 1, { ordered: true }), tab('w1', { openedAtMs: T0 + 20 * MIN })]
-    const plan = housekeeping(1, [slot(1, 'busy')], tabs, T0 + 31 * MIN)
+    const plan = housekeeping(1, [slot(1, 'idle')], tabs, T0 + 3 * 60 * MIN)
     expect(plan.expire).toEqual([])
     expect(plan.seat).toEqual([])
   })
 
-  it('does not expire a table seated a moment ago while listeners catch up', () => {
-    const fresh = seated('fresh', 2, { seatedAtMs: T0 })
-    expect(tableLost(fresh, [], T0 + SEAT_GRACE_MS - 1)).toBe(false)
-    expect(tableLost(fresh, [], T0 + SEAT_GRACE_MS + 1)).toBe(true)
-    expect(housekeeping(2, [], [fresh], T0 + 1000).expire).toEqual([])
+  it('drops a stale waiter and seats the next one on a table the admin closed', () => {
+    const tabs = [
+      seated('done', 1, { state: 'fechado' }),
+      tab('stale', { openedAtMs: T0 }),
+      tab('w1', { openedAtMs: T0 + 20 * MIN, ordered: true }),
+    ]
+    const plan = housekeeping(1, [slot(1, 'done')], tabs, T0 + 31 * MIN)
+    expect(plan.expire.map((entry) => entry.id)).toEqual(['stale'])
+    expect(plan.seat.map((move) => [move.tab.id, move.table])).toEqual([['w1', 1]])
+  })
+
+  it('leaves live waiters alone', () => {
+    const tabs = [seated('busy', 1, { ordered: true }), tab('w1', { openedAtMs: T0 + 20 * MIN })]
+    const plan = housekeeping(1, [slot(1, 'busy')], tabs, T0 + 31 * MIN)
+    expect(plan.expire).toEqual([])
+    expect(plan.seat).toEqual([])
   })
 })
 

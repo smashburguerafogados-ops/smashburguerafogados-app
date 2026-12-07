@@ -214,7 +214,7 @@ function newTab(hostUid: string, table: number) {
   }
 }
 
-async function assertFree(transaction: Transaction, number: number, now: number): Promise<void> {
+async function assertFree(transaction: Transaction, number: number): Promise<void> {
   const slotSnap = await transaction.get(doc(db, 'tables', String(number)))
   if (!slotSnap.exists()) return
   const slot = parseSlot(slotSnap.id, slotSnap.data() as Data)
@@ -223,7 +223,7 @@ async function assertFree(transaction: Transaction, number: number, now: number)
   const tabs = new Map<string, Tab>()
   if (tabSnap.exists()) tabs.set(slot.tabId, parseTab(slot.tabId, tabSnap.data() as Data))
   else tabs.set(slot.tabId, { ...parseTab(slot.tabId, {}), state: 'fechado' })
-  if (!tableFree(slot, tabs, now)) throw new Error('taken')
+  if (!tableFree(slot, tabs)) throw new Error('taken')
 }
 
 export class TableTaken extends Error {
@@ -233,11 +233,11 @@ export class TableTaken extends Error {
 }
 
 /** Takes table `number` for a new atendimento hosted by this phone. */
-export async function takeTable(uid: string, number: number, now = Date.now()): Promise<string> {
+export async function takeTable(uid: string, number: number): Promise<string> {
   const tabRef = doc(collection(db, 'tabs'))
   try {
     await runTransaction(db, async (transaction) => {
-      await assertFree(transaction, number, now)
+      await assertFree(transaction, number)
       transaction.set(tabRef, newTab(uid, number))
       transaction.set(doc(db, 'tabCodes', tabRef.id), { code: makeJoinCode(), hostUid: uid })
       transaction.set(doc(db, 'tables', String(number)), { number, tabId: tabRef.id, seatedAt: serverTimestamp() })
@@ -262,12 +262,12 @@ export async function joinQueue(uid: string): Promise<string> {
 }
 
 /** Moves a waiting atendimento to a free table. Its host's phone or the admin does it. */
-export async function seatFromQueue(tabId: string, number: number, now = Date.now()): Promise<void> {
+export async function seatFromQueue(tabId: string, number: number): Promise<void> {
   try {
     await runTransaction(db, async (transaction) => {
       const tabSnap = await transaction.get(doc(db, 'tabs', tabId))
       if (!tabSnap.exists() || parseTab(tabId, tabSnap.data() as Data).state !== 'fila') throw new Error('seated')
-      await assertFree(transaction, number, now)
+      await assertFree(transaction, number)
       transaction.update(doc(db, 'tabs', tabId), { state: 'mesa', table: number, seatedAt: serverTimestamp() })
       transaction.set(doc(db, 'tables', String(number)), { number, tabId, seatedAt: serverTimestamp() })
     })
