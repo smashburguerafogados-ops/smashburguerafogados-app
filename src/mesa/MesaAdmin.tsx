@@ -14,8 +14,11 @@ import {
   clearCall,
   closeTab,
   expireTab,
+  moveTab,
   removeFromQueue,
+  reopenTab,
   saveAccessToken,
+  saveNames,
   saveOpenTables,
   setOrdered,
   setTableOrderStatus,
@@ -30,19 +33,29 @@ import {
   ADMIN_STATUS,
   PAYMENT_LABEL,
   bySlot,
+  canReopen,
+  countsAsRevenue,
   formatClock,
   formatDayClock,
+  freeTables,
   housekeeping,
+  isIdle,
+  itemsByPerson,
+  lastActivityMs,
   liveOrders,
   makeToken,
   needsApproval,
+  oldTabs,
+  orderName,
   pendingBills,
   pendingOrders,
   queue,
+  tabMembers,
   tabNames,
   tabTotal,
   tableFree,
   byId,
+  type PersonItems,
   type Tab,
   type TableOrder,
   type TableSession,
@@ -160,6 +173,50 @@ function placeOf(tab: Tab | undefined, position: number): string {
   return position > 0 ? `Fila · ${position}º` : 'Fila'
 }
 
+/** What each person at the table ordered and had accepted. */
+function ItemsByPerson({ people }: { people: PersonItems[] }) {
+  return (
+    <div className="mesa-admin__people">
+      {people.map((person) => (
+        <section key={person.uid} className="mesa-admin__person" data-testid="person-items">
+          <p className="mesa-admin__person-head">
+            <strong>{person.name}</strong>
+            <span>{formatPrice(person.totalCents)}</span>
+          </p>
+          <ul className="order-items">
+            {person.items.map((item, index) => (
+              <li key={`${item.productId}-${index}`}>
+                <span>
+                  {item.qty}× {item.name}
+                  {item.note && <em> · Obs.: {item.note}</em>}
+                </span>
+                <span>{formatPrice(item.priceCents * item.qty)}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+    </div>
+  )
+}
+
+function PaymentChoice({ value, onChange }: { value: string; onChange: (paidWith: string) => void }) {
+  return (
+    <fieldset className="pay">
+      <legend>Pagamento</legend>
+      <div className="pay__options">
+        {Object.entries(PAYMENT_LABEL).map(([id, label]) => (
+          <label key={id} className={value === id ? 'pay__option is-active' : 'pay__option'}>
+            <input type="radio" name="paidWith" value={id} checked={value === id} onChange={() => onChange(id)} />
+            <span>{label}</span>
+          </label>
+        ))}
+      </div>
+      {value && !countsAsRevenue(value) && <p className="muted">Fica registrado no atendimento e fora do faturamento.</p>}
+    </fieldset>
+  )
+}
+
 type CloseDialogProps = {
   tab: Tab
   orders: TableOrder[]
@@ -172,15 +229,16 @@ function CloseDialog({ tab, orders, names, onClose, onDone }: CloseDialogProps) 
   const [paidWith, setPaidWith] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const counted = orders.filter((order) => order.status === 'preparo' || order.status === 'pronto')
+  const people = itemsByPerson(tab, orders)
   const waiting = pendingOrders(orders).length
+  const cooking = orders.filter((order) => order.status === 'preparo').length
   const total = tabTotal(orders)
 
   async function finish() {
     setBusy(true)
     setError('')
     try {
-      await onDone(paidWith)
+      await onDone(total > 0 ? paidWith : '')
       onClose()
     } catch {
       setError('Não foi possível encerrar o atendimento.')
@@ -194,38 +252,19 @@ function CloseDialog({ tab, orders, names, onClose, onDone }: CloseDialogProps) 
       <p className="eyebrow">Encerrar atendimento</p>
       <h2>{placeOf(tab, 0)}</h2>
       {names.length > 0 && <p className="muted">{names.join(', ')}</p>}
-      {counted.length === 0 ? (
+      {people.length === 0 ? (
         <p className="muted">Nenhum pedido aceito. Encerrar libera a mesa sem lançar valor.</p>
       ) : (
-        <ul className="order-items">
-          {counted.flatMap((order) =>
-            order.items.map((item, index) => (
-              <li key={`${order.id}-${index}`}>
-                <span>
-                  {item.qty}× {item.name}
-                  {order.customerName && <em data-testid="close-item-author"> · {order.customerName}</em>}
-                </span>
-                <span>{formatPrice(item.priceCents * item.qty)}</span>
-              </li>
-            )),
-          )}
-        </ul>
+        <ItemsByPerson people={people} />
       )}
       <p className="cart__total">
         Total da mesa <strong data-testid="admin-close-total">{formatPrice(total)}</strong>
       </p>
-      {total > 0 && (
-        <fieldset className="pay">
-          <legend>Pagamento</legend>
-          <div className="pay__options">
-            {Object.entries(PAYMENT_LABEL).map(([id, label]) => (
-              <label key={id} className={paidWith === id ? 'pay__option is-active' : 'pay__option'}>
-                <input type="radio" name="paidWith" value={id} checked={paidWith === id} onChange={() => setPaidWith(id)} />
-                <span>{label}</span>
-              </label>
-            ))}
-          </div>
-        </fieldset>
+      {total > 0 && <PaymentChoice value={paidWith} onChange={setPaidWith} />}
+      {cooking > 0 && (
+        <p className="alert" role="status" data-testid="close-cooking">
+          Há {cooking} {cooking === 1 ? 'pedido em preparo' : 'pedidos em preparo'}.
+        </p>
       )}
       {waiting > 0 && (
         <p className="alert" role="status">
@@ -244,7 +283,178 @@ function CloseDialog({ tab, orders, names, onClose, onDone }: CloseDialogProps) 
           disabled={busy || waiting > 0 || (total > 0 && !paidWith)}
           onClick={() => void finish()}
         >
-          {busy ? 'Encerrando...' : total > 0 ? `Encerrar e lançar ${formatPrice(total)}` : 'Encerrar e liberar a mesa'}
+          {busy
+            ? 'Encerrando...'
+            : total === 0
+              ? 'Encerrar e liberar a mesa'
+              : paidWith && !countsAsRevenue(paidWith)
+                ? `Encerrar como ${PAYMENT_LABEL[paidWith]}`
+                : `Encerrar e lançar ${formatPrice(total)}`}
+        </button>
+        <button type="button" className="btn btn--ghost" onClick={onClose}>
+          Voltar
+        </button>
+      </div>
+    </Overlay>
+  )
+}
+
+type BulkCloseDialogProps = {
+  tabs: Tab[]
+  totalOf: (tab: Tab) => number
+  namesOf: (tab: Tab) => string
+  onClose: () => void
+  onDone: (paidWith: string) => Promise<void>
+}
+
+/** Closes atendimentos left open for hours, all with the same payment. */
+function BulkCloseDialog({ tabs, totalOf, namesOf: names, onClose, onDone }: BulkCloseDialogProps) {
+  const [paidWith, setPaidWith] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const charged = tabs.some((tab) => totalOf(tab) > 0)
+  return (
+    <Overlay label="Encerrar atendimentos antigos" onClose={onClose} variant="popup">
+      <p className="eyebrow">Abertos há mais de 12 horas</p>
+      <h2>Encerrar {tabs.length === 1 ? '1 atendimento' : `${tabs.length} atendimentos`}</h2>
+      <ul className="mesa-admin__list" data-testid="bulk-list">
+        {tabs.map((tab) => (
+          <li key={tab.id}>
+            <strong>{placeOf(tab, 0)}</strong> · desde {formatDayClock(tab.openedAtMs)} · {formatPrice(totalOf(tab))}
+            {names(tab) ? ` · ${names(tab)}` : ''}
+          </li>
+        ))}
+      </ul>
+      {charged && <PaymentChoice value={paidWith} onChange={setPaidWith} />}
+      <p className="muted">Os pedidos sem resposta são cancelados.</p>
+      {error && (
+        <p className="alert" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="actions">
+        <button
+          type="button"
+          className="btn"
+          disabled={busy || (charged && !paidWith)}
+          onClick={() => {
+            setBusy(true)
+            setError('')
+            void onDone(paidWith)
+              .then(onClose)
+              .catch(() => setError('Não foi possível encerrar todos. Confira a lista e tente de novo.'))
+              .finally(() => setBusy(false))
+          }}
+        >
+          {busy ? 'Encerrando...' : 'Encerrar todos'}
+        </button>
+        <button type="button" className="btn btn--ghost" onClick={onClose}>
+          Voltar
+        </button>
+      </div>
+    </Overlay>
+  )
+}
+
+type MoveDialogProps = { tab: Tab; free: number[]; onClose: () => void; onDone: (table: number) => Promise<void> }
+
+/** Moves the atendimento to a free table, keeping its orders and bill. */
+function MoveDialog({ tab, free, onClose, onDone }: MoveDialogProps) {
+  const [busy, setBusy] = useState(0)
+  const [error, setError] = useState('')
+  return (
+    <Overlay label={`Mudar ${placeOf(tab, 0)} de mesa`} onClose={onClose} variant="popup">
+      <p className="eyebrow">Mudar de mesa</p>
+      <h2>{placeOf(tab, 0)} vai para</h2>
+      {free.length === 0 ? (
+        <p className="muted">Nenhuma mesa livre agora.</p>
+      ) : (
+        <div className="mesa-admin__move">
+          {free.map((table) => (
+            <button
+              key={table}
+              type="button"
+              className="btn btn--ghost"
+              disabled={busy > 0}
+              onClick={() => {
+                setBusy(table)
+                setError('')
+                void onDone(table)
+                  .then(onClose)
+                  .catch(() => setError('Não foi possível mudar de mesa.'))
+                  .finally(() => setBusy(0))
+              }}
+            >
+              Mesa {table}
+            </button>
+          ))}
+        </div>
+      )}
+      <p className="muted">Pedidos e conta vão junto. Os celulares passam a mostrar a mesa nova.</p>
+      {error && (
+        <p className="alert" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="actions">
+        <button type="button" className="btn btn--ghost" onClick={onClose}>
+          Voltar
+        </button>
+      </div>
+    </Overlay>
+  )
+}
+
+type NamesDialogProps = {
+  tab: Tab
+  sessions: TableSession[]
+  orders: TableOrder[]
+  onClose: () => void
+  onDone: (names: Record<string, string>) => Promise<void>
+}
+
+function NamesDialog({ tab, sessions, orders, onClose, onDone }: NamesDialogProps) {
+  const typed = tabMembers({ ...tab, nameOverrides: {} }, sessions, orders)
+  const [names, setNames] = useState(() => Object.fromEntries(typed.map((member) => [member.uid, tab.nameOverrides[member.uid] ?? member.name])))
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  return (
+    <Overlay label="Editar nomes" onClose={onClose} variant="popup">
+      <p className="eyebrow">{placeOf(tab, 0)}</p>
+      <h2>Editar nomes</h2>
+      {typed.map((member) => (
+        <label key={member.uid} className="field">
+          <span>Digitado: {member.name}</span>
+          <input
+            maxLength={40}
+            value={names[member.uid] ?? ''}
+            onChange={(event) => setNames((current) => ({ ...current, [member.uid]: event.target.value }))}
+          />
+        </label>
+      ))}
+      {error && (
+        <p className="alert" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="actions">
+        <button
+          type="button"
+          className="btn"
+          disabled={busy}
+          onClick={() => {
+            setBusy(true)
+            setError('')
+            const changed = Object.fromEntries(
+              typed.filter((member) => (names[member.uid] ?? '').trim() !== member.name).map((member) => [member.uid, names[member.uid] ?? '']),
+            )
+            void onDone(changed)
+              .then(onClose)
+              .catch(() => setError('Não foi possível salvar os nomes.'))
+              .finally(() => setBusy(false))
+          }}
+        >
+          Salvar nomes
         </button>
         <button type="button" className="btn btn--ghost" onClick={onClose}>
           Voltar
@@ -308,6 +518,9 @@ function Panel({ user }: PanelProps) {
   const [token, setToken] = useState('')
   const [closing, setClosing] = useState<Tab | null>(null)
   const [refusing, setRefusing] = useState<TableOrder | null>(null)
+  const [moving, setMoving] = useState<Tab | null>(null)
+  const [naming, setNaming] = useState<Tab | null>(null)
+  const [bulkOpen, setBulkOpen] = useState(false)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [calls, setCalls] = useState<StaffCall[]>([])
@@ -384,6 +597,7 @@ function Panel({ user }: PanelProps) {
   const highest = Math.max(openTables, ...openTabs.filter((tab) => tab.state === 'mesa').map((tab) => tab.table), 0)
   const tableNumbers = Array.from({ length: highest }, (_, index) => index + 1)
   const shownTables = draftTables ?? openTables
+  const stale = oldTabs(openTabs, now)
 
   async function run(key: string, action: () => Promise<void>, failure: string) {
     setBusy(key)
@@ -416,13 +630,13 @@ function Panel({ user }: PanelProps) {
           <div className="mesa-admin__approve" data-testid="approval">
             <span className="eyebrow">Novo atendimento · aprovar</span>
             <strong>{placeOf(tab, positionOf(tab))}</strong>
-            <span className="mesa-admin__approve-name">{order.customerName}</span>
+            <span className="mesa-admin__approve-name">{orderName(tab, order)}</span>
           </div>
         )}
         <div className="mesa-admin__order-head">
           {!first && <strong>{placeOf(tab, positionOf(tab))}</strong>}
           <span>
-            {first ? 'Primeiro pedido' : order.customerName} · {formatClock(order.createdAtMs)}
+            {first ? 'Primeiro pedido' : orderName(tab, order)} · {formatClock(order.createdAtMs)}
           </span>
           <span className="mesa-admin__badge">{first ? 'Aprovar' : ADMIN_STATUS[order.status]}</span>
         </div>
@@ -602,6 +816,16 @@ function Panel({ user }: PanelProps) {
                   Salvar
                 </button>
               </div>
+              {stale.length > 0 && (
+                <div className="mesa-admin__stale" role="status">
+                  <span>
+                    {stale.length === 1 ? '1 atendimento aberto' : `${stale.length} atendimentos abertos`} há mais de 12 horas.
+                  </span>
+                  <button type="button" className="btn btn--ghost" onClick={() => setBulkOpen(true)}>
+                    Encerrar antigos
+                  </button>
+                </div>
+              )}
               <ul className="mesa-admin__grid">
                 {tableNumbers.map((number) => {
                   const slot = slotMap.get(number)
@@ -609,8 +833,13 @@ function Panel({ user }: PanelProps) {
                   const free = tableFree(slot, tabMap)
                   const closedNow = number > openTables
                   const tabOrders = tab ? ordersOf(tab.id) : []
+                  const idle = !free && tab !== undefined && isIdle(tab, tabOrders, now)
                   return (
-                    <li key={number} className={free ? 'mesa-admin__table is-free' : 'mesa-admin__table'}>
+                    <li
+                      key={number}
+                      className={free ? 'mesa-admin__table is-free' : idle ? 'mesa-admin__table is-idle' : 'mesa-admin__table'}
+                      data-testid={`table-${number}`}
+                    >
                       <strong>Mesa {number}</strong>
                       {free || !tab ? (
                         <span className="muted">{closedNow ? 'Fechada' : 'Livre'}</span>
@@ -618,13 +847,26 @@ function Panel({ user }: PanelProps) {
                         <>
                           <span>{namesOf(tab, sessions, ordersOf(tab.id)) || 'Ocupada'}</span>
                           <span className="muted">
-                            Desde {formatClock(tab.seatedAtMs)} · {tabOrders.length} {tabOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
+                            Desde {formatDayClock(tab.seatedAtMs)} · {tabOrders.length} {tabOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
                             {formatPrice(tabTotal(tabOrders))}
                           </span>
+                          {idle && (
+                            <span className="mesa-admin__badge mesa-admin__badge--idle">
+                              Parada há {Math.floor((now - lastActivityMs(tab, tabOrders)) / 3_600_000)} h
+                            </span>
+                          )}
                           {tab.billRequested && <span className="mesa-admin__badge">Conta pedida</span>}
                           <button type="button" className="btn btn--ghost" onClick={() => setClosing(tab)}>
                             Encerrar atendimento
                           </button>
+                          <div className="mesa-admin__table-actions">
+                            <button type="button" className="text-btn" onClick={() => setMoving(tab)}>
+                              Mudar de mesa
+                            </button>
+                            <button type="button" className="text-btn" onClick={() => setNaming(tab)}>
+                              Editar nomes
+                            </button>
+                          </div>
                         </>
                       )}
                     </li>
@@ -692,6 +934,7 @@ function Panel({ user }: PanelProps) {
                             {namesOf(tab, sessions, ordersOf(tab.id))} · pediu às {formatClock(tab.billRequestedAtMs)}
                           </span>
                         </div>
+                        <ItemsByPerson people={itemsByPerson(tab, ordersOf(tab.id))} />
                         <p className="mesa-admin__total">Total {formatPrice(tabTotal(ordersOf(tab.id)))}</p>
                         <div className="actions">
                           <button type="button" className="btn" onClick={() => setClosing(tab)}>
@@ -722,10 +965,26 @@ function Panel({ user }: PanelProps) {
               ) : (
                 <ul className="mesa-admin__list">
                   {history.map((tab) => (
-                    <li key={tab.id}>
-                      <strong>{placeOf(tab, 0)}</strong> · {formatDayClock(tab.closedAtMs)} · {formatPrice(tab.totalCents)}
-                      {tab.paidWith ? ` · ${PAYMENT_LABEL[tab.paidWith] ?? tab.paidWith}` : ''}
-                      {namesOf(tab, sessions, ordersOf(tab.id)) ? ` · ${namesOf(tab, sessions, ordersOf(tab.id))}` : ''}
+                    <li key={tab.id} className="mesa-admin__past" data-testid="history-entry">
+                      <span>
+                        <strong>{placeOf(tab, 0)}</strong> · {formatDayClock(tab.closedAtMs)} · {formatPrice(tab.totalCents)}
+                        {tab.paidWith ? ` · ${PAYMENT_LABEL[tab.paidWith] ?? tab.paidWith}` : ''}
+                        {namesOf(tab, sessions, ordersOf(tab.id)) ? ` · ${namesOf(tab, sessions, ordersOf(tab.id))}` : ''}
+                      </span>
+                      {canReopen(tab, slots, openTables) && (
+                        <button
+                          type="button"
+                          className="btn btn--ghost"
+                          disabled={busy === `reopen-${tab.id}`}
+                          onClick={() => {
+                            const refund = countsAsRevenue(tab.paidWith) && tab.totalCents > 0 ? ` O lançamento de ${formatPrice(tab.totalCents)} sai do faturamento.` : ''
+                            if (!window.confirm(`Reabrir ${placeOf(tab, 0)}?${refund}`)) return
+                            void run(`reopen-${tab.id}`, () => reopenTab(tab), 'Não foi possível reabrir.')
+                          }}
+                        >
+                          Reabrir
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -743,6 +1002,37 @@ function Panel({ user }: PanelProps) {
           onDone={(paidWith) =>
             closeTab(closing, slots, tabTotal(ordersOf(closing.id)), paidWith, tabNames(closing, sessions, ordersOf(closing.id)))
           }
+        />
+      )}
+      {bulkOpen && stale.length > 0 && (
+        <BulkCloseDialog
+          tabs={stale}
+          totalOf={(tab) => tabTotal(ordersOf(tab.id))}
+          namesOf={(tab) => namesOf(tab, sessions, ordersOf(tab.id))}
+          onClose={() => setBulkOpen(false)}
+          onDone={async (paidWith) => {
+            for (const tab of stale) {
+              const total = tabTotal(ordersOf(tab.id))
+              await closeTab(tab, slots, total, total > 0 ? paidWith : '', tabNames(tab, sessions, ordersOf(tab.id)))
+            }
+          }}
+        />
+      )}
+      {moving && (
+        <MoveDialog
+          tab={moving}
+          free={freeTables(openTables, slots, tabs)}
+          onClose={() => setMoving(null)}
+          onDone={(table) => moveTab(moving, slots, table)}
+        />
+      )}
+      {naming && (
+        <NamesDialog
+          tab={naming}
+          sessions={sessions}
+          orders={ordersOf(naming.id)}
+          onClose={() => setNaming(null)}
+          onDone={(names) => saveNames(naming, names)}
         />
       )}
       {refusing && (

@@ -13,8 +13,8 @@ import {
   writeBatch,
 } from 'firebase/firestore'
 import { db } from './firebase'
-import { parseCall, parseSession, parseTab, parseTableOrder, type StaffCall } from './data'
-import type { Tab, TableOrder, TableOrderStatus, TableSession, TableSlot } from './logic'
+import { cleanName, parseCall, parseSession, parseTab, parseTableOrder, type StaffCall } from './data'
+import { countsAsRevenue, type Tab, type TableOrder, type TableOrderStatus, type TableSession, type TableSlot } from './logic'
 
 type Data = Record<string, unknown>
 type Docs = { docs: Array<{ id: string; data: (options?: { serverTimestamps: 'estimate' }) => unknown }> }
@@ -128,7 +128,8 @@ function freeSlotWrite(batch: ReturnType<typeof writeBatch>, tab: Tab, slots: Ta
 
 /**
  * Ends the atendimento: the table frees up, the total, the payment and the
- * names stay on the closed atendimento, and faturamento gets it once, as origem 'mesa'.
+ * names stay on the closed atendimento, and faturamento gets it once, as origem
+ * 'mesa', when it was paid. "Não pago" and "Cortesia" stay out of faturamento.
  */
 export async function closeTab(
   tab: Tab,
@@ -148,7 +149,7 @@ export async function closeTab(
     billAck: true,
   })
   freeSlotWrite(batch, tab, slots)
-  if (totalCents > 0) {
+  if (totalCents > 0 && countsAsRevenue(paidWith)) {
     const revenueId = `mesa_${tab.id}`
     const existing = await getDoc(doc(db, 'faturamento', revenueId))
     if (!existing.exists()) {
@@ -191,4 +192,38 @@ export async function removeFromQueue(tab: Tab, orders: TableOrder[]): Promise<v
 /** Phones read `ordered` to know whether a waiting atendimento still has live orders. */
 export async function setOrdered(tabId: string, ordered: boolean): Promise<void> {
   await updateDoc(doc(db, 'tabs', tabId), { ordered })
+}
+
+/**
+ * Reopens a closed atendimento on its table, while nobody took that table
+ * again. The faturamento record goes away in the same write (the refund);
+ * closing again records it again.
+ */
+export async function reopenTab(tab: Tab): Promise<void> {
+  const revenueRef = doc(db, 'faturamento', `mesa_${tab.id}`)
+  const revenue = await getDoc(revenueRef)
+  const batch = writeBatch(db)
+  batch.update(doc(db, 'tabs', tab.id), { state: 'mesa', closedAt: null, paidWith: '', totalCents: 0, billRequested: false, billAck: false })
+  batch.set(doc(db, 'tables', String(tab.table)), { number: tab.table, tabId: tab.id, seatedAt: serverTimestamp() })
+  if (revenue.exists()) batch.delete(revenueRef)
+  await batch.commit()
+}
+
+/** Moves a seated atendimento to a free table, with its orders and bill. */
+export async function moveTab(tab: Tab, slots: TableSlot[], table: number): Promise<void> {
+  const batch = writeBatch(db)
+  batch.update(doc(db, 'tabs', tab.id), { table })
+  batch.set(doc(db, 'tables', String(table)), { number: table, tabId: tab.id, seatedAt: serverTimestamp() })
+  freeSlotWrite(batch, tab, slots)
+  await batch.commit()
+}
+
+/** The admin corrects names, by phone uid. An empty name goes back to what the phone typed. */
+export async function saveNames(tab: Tab, names: Record<string, string>): Promise<void> {
+  const overrides = Object.fromEntries(
+    Object.entries(names)
+      .map(([uid, name]) => [uid, cleanName(name)])
+      .filter(([, name]) => name !== ''),
+  )
+  await updateDoc(doc(db, 'tabs', tab.id), { nameOverrides: overrides })
 }

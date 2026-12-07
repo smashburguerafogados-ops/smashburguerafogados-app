@@ -622,3 +622,88 @@
   width: auto;
   min-height: 44px;
 }
+
+.mesa-admin__people {
+  display: grid;
+  gap: 10px;
+}
+
+.mesa-admin__person {
+  padding: 8px 10px;
+  border: 1px solid var(--edge);
+}
+
+.mesa-admin__person-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 4px;
+  overflow-wrap: anywhere;
+}
+
+.mesa-admin__stale {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--gold);
+  background: var(--gold-soft);
+}
+
+.mesa-admin__stale span {
+  flex: 1 1 220px;
+}
+
+.mesa-admin__stale .btn {
+  min-height: 44px;
+}
+
+.mesa-admin__table.is-idle {
+  border-style: dashed;
+  border-width: 2px;
+}
+
+.mesa-admin__badge--idle {
+  background: var(--gold);
+  color: var(--ink);
+}
+
+.mesa-admin__table-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+}
+
+.mesa-admin__table-actions .text-btn {
+  min-height: 36px;
+}
+
+.mesa-admin__move {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.mesa-admin__move .btn {
+  min-height: 48px;
+}
+
+.mesa-admin__list li.mesa-admin__past {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.mesa-admin__past span {
+  flex: 1 1 240px;
+  overflow-wrap: anywhere;
+}
+
+.mesa-admin__past .btn {
+  min-height: 44px;
+}

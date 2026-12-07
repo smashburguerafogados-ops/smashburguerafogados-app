@@ -24,6 +24,8 @@ export type Tab = {
   approved: boolean
   /** Phones the admin took out of the atendimento. They cannot join it again. */
   removed: string[]
+  /** Names the admin corrected, by phone uid. */
+  nameOverrides: Record<string, string>
 }
 
 /** tables/{number}: which atendimento sits there. An empty tabId is a free table. */
@@ -87,6 +89,15 @@ export const PAYMENT_LABEL: Record<string, string> = {
   pix: 'Pix',
   cartao: 'Cartão',
   dinheiro: 'Dinheiro',
+  nao_pago: 'Não pago',
+  cortesia: 'Cortesia',
+}
+
+/** Payments that go to faturamento. "Não pago" and "Cortesia" stay on the atendimento only. */
+export const REVENUE_PAYMENTS = ['pix', 'cartao', 'dinheiro']
+
+export function countsAsRevenue(paidWith: string): boolean {
+  return REVENUE_PAYMENTS.includes(paidWith)
 }
 
 export function sessionEndsAt(session: Pick<TableSession, 'startedAtMs'> | null): number | null {
@@ -323,8 +334,10 @@ export function formatLeft(ms: number): string {
  * Open ones list the phones attached to it (host first), then anyone who only
  * appears on an order, so a name survives a new scan by the same phone.
  */
-export function tabNames(tab: Tab, sessions: TableSession[], orders: TableOrder[]): string[] {
-  if (tab.state === 'fechado' && tab.names.length > 0) return tab.names
+export type Member = { uid: string; name: string }
+
+/** People at an atendimento, host first, with the names the admin corrected. */
+export function tabMembers(tab: Tab, sessions: TableSession[], orders: TableOrder[]): Member[] {
   const byUid = new Map<string, string>()
   const members = sessions.filter((session) => session.tabId === tab.id && session.name)
   members.sort((a, b) => (a.uid === tab.hostUid ? -1 : b.uid === tab.hostUid ? 1 : 0))
@@ -332,5 +345,58 @@ export function tabNames(tab: Tab, sessions: TableSession[], orders: TableOrder[
   for (const order of orders) {
     if (order.tabId === tab.id && order.customerName && !byUid.has(order.customerId)) byUid.set(order.customerId, order.customerName)
   }
-  return [...byUid.values()]
+  return [...byUid].map(([uid, name]) => ({ uid, name: tab.nameOverrides[uid] || name }))
+}
+
+export function tabNames(tab: Tab, sessions: TableSession[], orders: TableOrder[]): string[] {
+  if (tab.state === 'fechado' && tab.names.length > 0) return tab.names
+  return tabMembers(tab, sessions, orders).map((member) => member.name)
+}
+
+/** The name the admin sees on an order. */
+export function orderName(tab: Tab | undefined, order: TableOrder): string {
+  return tab?.nameOverrides[order.customerId] || order.customerName
+}
+
+export type PersonItems = { uid: string; name: string; items: TableOrderItem[]; totalCents: number }
+
+/** Accepted items of an atendimento, grouped by who ordered them, in order of the first order. */
+export function itemsByPerson(tab: Tab, orders: TableOrder[]): PersonItems[] {
+  const people = new Map<string, PersonItems>()
+  for (const order of orders) {
+    if (order.tabId !== tab.id || (order.status !== 'preparo' && order.status !== 'pronto')) continue
+    const person = people.get(order.customerId) ?? { uid: order.customerId, name: orderName(tab, order), items: [], totalCents: 0 }
+    person.items.push(...order.items)
+    person.totalCents += order.totalCents
+    people.set(order.customerId, person)
+  }
+  return [...people.values()]
+}
+
+/** No order and no seat change for this long: the card stands out. */
+export const IDLE_MS = 2 * 60 * 60 * 1000
+/** Open for this long: offered in the bulk close. */
+export const OLD_MS = 12 * 60 * 60 * 1000
+
+export function lastActivityMs(tab: Tab, orders: TableOrder[]): number {
+  return orders.reduce((last, order) => (order.tabId === tab.id ? Math.max(last, order.createdAtMs) : last), tab.seatedAtMs ?? tab.openedAtMs)
+}
+
+export function isIdle(tab: Tab, orders: TableOrder[], now: number): boolean {
+  return tab.state === 'mesa' && now - lastActivityMs(tab, orders) >= IDLE_MS
+}
+
+export function oldTabs(tabs: Tab[], now: number): Tab[] {
+  return tabs.filter((tab) => tab.state !== 'fechado' && now - tab.openedAtMs >= OLD_MS).sort((a, b) => a.openedAtMs - b.openedAtMs)
+}
+
+/**
+ * A closed atendimento can be reopened while its table was not taken again:
+ * the table still points at it or is free since it closed.
+ */
+export function canReopen(tab: Tab, slots: TableSlot[], openTables: number): boolean {
+  if (tab.state !== 'fechado' || tab.table <= 0 || tab.table > openTables || tab.closedAtMs === null) return false
+  const slot = bySlot(slots).get(tab.table)
+  if (!slot || slot.tabId === tab.id) return true
+  return slot.tabId === '' && (slot.seatedAtMs ?? 0) <= tab.closedAtMs + 60_000
 }

@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
+  IDLE_MS,
+  OLD_MS,
   SESSION_MS,
+  canReopen,
+  countsAsRevenue,
   freeTables,
+  isIdle,
+  itemsByPerson,
+  oldTabs,
+  orderName,
+  tabMembers,
   housekeeping,
   makeJoinCode,
   makeToken,
@@ -46,6 +55,7 @@ function tab(id: string, extra: Partial<Tab> = {}): Tab {
     names: [],
     approved: false,
     removed: [],
+    nameOverrides: {},
     ...extra,
   }
 }
@@ -320,5 +330,75 @@ describe('tabNames', () => {
   it('uses the names saved at closing over anything else', () => {
     const closed = tab('a', { hostUid: 'h', state: 'fechado', table: 2, names: ['Ana', 'Bia'], paidWith: 'pix' })
     expect(tabNames(closed, [session('h', 'Trocou', 'a')], [order('1', 'h', 'Outro')])).toEqual(['Ana', 'Bia'])
+  })
+})
+
+describe('closing and bills (S20, S22, S24, S25, S3/S29)', () => {
+  const item = (name: string, priceCents: number) => ({ productId: name, name, priceCents, qty: 1, note: '' })
+  const by = (id: string, customerId: string, customerName: string, status: TableOrder['status'], items: ReturnType<typeof item>[]): TableOrder => ({
+    id,
+    tabId: 'm',
+    customerId,
+    customerName,
+    items,
+    totalCents: items.reduce((sum, line) => sum + line.priceCents, 0),
+    status,
+    reason: '',
+    createdAtMs: T0,
+  })
+
+  it('keeps "não pago" and "cortesia" out of faturamento', () => {
+    expect(['pix', 'cartao', 'dinheiro'].every(countsAsRevenue)).toBe(true)
+    expect(countsAsRevenue('nao_pago')).toBe(false)
+    expect(countsAsRevenue('cortesia')).toBe(false)
+    expect(countsAsRevenue('')).toBe(false)
+  })
+
+  it('groups the accepted items by person, with the corrected names', () => {
+    const mesa = seated('m', 1, { hostUid: 'a', nameOverrides: { b: 'Beatriz' } })
+    const orders = [
+      by('1', 'a', 'Ana', 'preparo', [item('Smash', 2800)]),
+      by('2', 'b', 'Bia', 'pronto', [item('Batata', 1600), item('Refri', 700)]),
+      by('3', 'a', 'Ana', 'pronto', [item('Suco', 1000)]),
+      by('4', 'b', 'Bia', 'recusado', [item('Onion', 1800)]),
+      by('5', 'a', 'Ana', 'enviado', [item('Smash', 2800)]),
+    ]
+    expect(itemsByPerson(mesa, orders)).toEqual([
+      { uid: 'a', name: 'Ana', items: [item('Smash', 2800), item('Suco', 1000)], totalCents: 3800 },
+      { uid: 'b', name: 'Beatriz', items: [item('Batata', 1600), item('Refri', 700)], totalCents: 2300 },
+    ])
+    expect(orderName(mesa, orders[1])).toBe('Beatriz')
+    const sessions: TableSession[] = [
+      { uid: 'b', name: 'Bia', startedAtMs: T0, tabId: 'm', joinCode: '1234' },
+      { uid: 'a', name: 'Ana', startedAtMs: T0, tabId: 'm', joinCode: '' },
+    ]
+    expect(tabMembers(mesa, sessions, orders)).toEqual([
+      { uid: 'a', name: 'Ana' },
+      { uid: 'b', name: 'Beatriz' },
+    ])
+    expect(tabNames(mesa, sessions, orders)).toEqual(['Ana', 'Beatriz'])
+  })
+
+  it('reopens only while the table was not taken again', () => {
+    const closed = seated('m', 2, { state: 'fechado', closedAtMs: T0 + 60 * MIN })
+    expect(canReopen(closed, [slot(2, '', T0 + 60 * MIN)], 3)).toBe(true)
+    expect(canReopen(closed, [slot(2, 'm')], 3)).toBe(true)
+    expect(canReopen(closed, [], 3)).toBe(true)
+    expect(canReopen(closed, [slot(2, 'outra', T0 + 70 * MIN)], 3)).toBe(false)
+    expect(canReopen(closed, [slot(2, '', T0 + 90 * MIN)], 3)).toBe(false)
+    expect(canReopen(closed, [slot(2, '', T0 + 60 * MIN)], 1)).toBe(false)
+    expect(canReopen({ ...closed, table: 0, state: 'fechado' }, [], 3)).toBe(false)
+    expect(canReopen(seated('m', 2), [slot(2, 'm')], 3)).toBe(false)
+  })
+
+  it('marks tables without activity for 2 hours and offers atendimentos open for 12 hours', () => {
+    const mesa = seated('m', 1)
+    const orders = [by('1', 'a', 'Ana', 'preparo', [item('Smash', 2800)])]
+    expect(isIdle(mesa, [], T0 + IDLE_MS - 1)).toBe(false)
+    expect(isIdle(mesa, [], T0 + IDLE_MS)).toBe(true)
+    expect(isIdle(mesa, [{ ...orders[0], createdAtMs: T0 + 60 * MIN }], T0 + IDLE_MS)).toBe(false)
+    const old = seated('velha', 2, { openedAtMs: T0 - OLD_MS })
+    const waiting = tab('fila', { openedAtMs: T0 - OLD_MS - MIN, ordered: true })
+    expect(oldTabs([mesa, old, waiting, { ...old, id: 'f', state: 'fechado' }], T0).map((entry) => entry.id)).toEqual(['fila', 'velha'])
   })
 })

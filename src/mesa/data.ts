@@ -63,6 +63,11 @@ export function parseTab(id: string, data: Data): Tab {
     names: Array.isArray(data.names) ? data.names.filter((name): name is string => typeof name === 'string' && name !== '') : [],
     approved: data.approved === true,
     removed: Array.isArray(data.removed) ? data.removed.filter((uid): uid is string => typeof uid === 'string') : [],
+    nameOverrides: Object.fromEntries(
+      Object.entries(data.nameOverrides && typeof data.nameOverrides === 'object' ? (data.nameOverrides as Data) : {}).filter(
+        (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim() !== '',
+      ),
+    ),
   }
 }
 
