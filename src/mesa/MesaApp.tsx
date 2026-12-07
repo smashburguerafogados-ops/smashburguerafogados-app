@@ -22,7 +22,8 @@ import { watchRemoteCatalog } from '../lib/remoteCatalog'
 import { useSectionSpy } from '../lib/sectionSpy'
 import { useShop } from '../lib/shop'
 import { auth, authReady } from './firebase'
-import { readTableCart, saveTableCart, takeScan } from './cart'
+import { checkCart, readTableCart, saveTableCart, takeScan } from './cart'
+import { chime, primeChime } from './alerts'
 import {
   JoinRefused,
   TableTaken,
@@ -31,6 +32,7 @@ import {
   forgetTab,
   joinQueue,
   joinTable,
+  leaveQueue,
   placeTableOrder,
   requestBill,
   seatFromQueue,
@@ -63,12 +65,20 @@ import {
   type TableSlot,
 } from './logic'
 import { ChoiceStep, FreeTableStep, JoinStep, NameStep, ScanNotice, TakenTableStep } from './MesaSteps'
-import { PlacedPopup, TableCard, TableCartSheet, TableStatusSheet, type TableView } from './MesaSheets'
+import { PlacedPopup, SeatedPopup, TableCard, TableCartSheet, TableStatusSheet, type TableView } from './MesaSheets'
 import { useNow } from './useNow'
+import { useOnline } from './useOnline'
 
 type Step = 'name' | 'scan' | 'join' | 'menu'
 type Feed = 'salon' | 'tables' | 'tabs'
 type Sheet = 'cart' | 'status' | 'placed' | null
+
+/** After this long without the server's answer, the phone says the connection is slow. */
+export const SEND_SLOW_MS = 12_000
+
+function listNames(names: string[]): string {
+  return names.length <= 1 ? (names[0] ?? '') : `${names.slice(0, -1).join(', ')} e ${names[names.length - 1]}`
+}
 
 function useAnonymousUid(): { uid: string; failed: boolean } {
   const [uid, setUid] = useState('')
@@ -109,6 +119,7 @@ export function MesaApp() {
   const [{ token, table: scanTable }] = useState(takeScan)
   const now = useNow()
   const shop = useShop()
+  const online = useOnline()
   const [session, setSession] = useState<TableSession | null>(null)
   const [sessionLoaded, setSessionLoaded] = useState(false)
   const [openTables, setOpenTables] = useState(0)
@@ -131,7 +142,9 @@ export function MesaApp() {
   const [lines, setLines] = useState<CartLine[]>(readTableCart)
   const [product, setProduct] = useState<Product | null>(null)
   const [added, setAdded] = useState('')
+  const [seatedAt, setSeatedAt] = useState(0)
   const seating = useRef(false)
+  const lastTab = useRef<{ id: string; state: string } | null>(null)
   const chipsRow = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -217,6 +230,16 @@ export function MesaApp() {
     return () => stops.forEach((stop) => stop())
   }, [tabId])
 
+  useEffect(() => {
+    const before = lastTab.current
+    lastTab.current = tab ? { id: tab.id, state: tab.state } : null
+    if (!tab || !before || before.id !== tab.id) return
+    if (before.state === 'fila' && tab.state === 'mesa') {
+      setSeatedAt(tab.table)
+      chime()
+    }
+  }, [tab])
+
   const view = viewOf(tab, tabs, now)
   const changed = qrChanged(session, status.qrChangedAtMs)
   const live = sessionLive(session, now) && !changed
@@ -249,6 +272,7 @@ export function MesaApp() {
 
   async function scan(name: string) {
     if (!uid) return
+    primeChime()
     setBusy('scan')
     setError('')
     try {
@@ -268,6 +292,7 @@ export function MesaApp() {
 
   async function take() {
     if (!uid) return
+    primeChime()
     setBusy('take')
     setError('')
     try {
@@ -303,6 +328,7 @@ export function MesaApp() {
 
   async function join(table: number, joinCode: string) {
     if (!uid) return
+    primeChime()
     setBusy('join')
     setError('')
     try {
@@ -328,24 +354,65 @@ export function MesaApp() {
     }
   }
 
-  const blocked = !shop.online
-    ? `Loja fechada. ${shop.notice}`
-    : !activeTab
-      ? 'Escaneie o QR Code da mesa e pegue a mesa para pedir.'
-      : !live
-        ? overText
-        : ''
+  const blocked = !online
+    ? 'Sem internet. Confira a conexão para enviar o pedido.'
+    : !shop.online
+      ? `Loja fechada. ${shop.notice}`
+      : !activeTab
+        ? 'Escaneie o QR Code da mesa e pegue a mesa para pedir.'
+        : !live
+          ? overText
+          : ''
 
   async function send() {
-    if (!session || !activeTab || blocked) return
+    if (!session || !activeTab || blocked || busy === 'send') return
+    if (catalog) {
+      const check = checkCart(lines, catalog.products)
+      if (check.removed.length > 0 || check.changed.length > 0) {
+        setLines(check.lines)
+        setError(
+          [
+            check.removed.length === 0
+              ? ''
+              : `${listNames(check.removed)} ${check.removed.length === 1 ? 'esgotou e saiu' : 'esgotaram e saíram'} do carrinho.`,
+            check.changed.length === 0 ? '' : `O preço de ${listNames(check.changed)} mudou.`,
+            check.lines.length > 0 ? 'Confira e envie de novo.' : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        )
+        return
+      }
+    }
     setBusy('send')
     setError('')
+    const sent = lines
+    const slow = window.setTimeout(
+      () => setError('A internet está lenta. Deixe o app aberto: o pedido sai assim que a conexão voltar.'),
+      SEND_SLOW_MS,
+    )
     try {
-      await placeTableOrder(session, activeTab, lines)
-      setLines([])
+      await placeTableOrder(session, activeTab, sent).done
+      setLines((current) => (current === sent ? [] : current.filter((line) => !sent.includes(line))))
+      setError('')
       setSheet('placed')
     } catch {
       setError('Não foi possível enviar o pedido. Se passou de 30 minutos, escaneie o QR Code de novo.')
+    } finally {
+      window.clearTimeout(slow)
+      setBusy('')
+    }
+  }
+
+  async function leave() {
+    if (!uid || !activeTab) return
+    setBusy('leave')
+    setError('')
+    try {
+      await leaveQueue(uid, activeTab, orders)
+      setSheet(null)
+    } catch {
+      setError('Não foi possível sair da fila. Fale com o atendente.')
     } finally {
       setBusy('')
     }
@@ -544,6 +611,11 @@ export function MesaApp() {
           </p>
         ) : null}
 
+        {!online && (
+          <p className="mesa-banner mesa-banner--offline" role="status">
+            Sem internet. O cardápio continua aqui; para enviar pedidos, confira a conexão.
+          </p>
+        )}
         {view.kind === 'none' ? (
           <ScanNotice expired={Boolean(session) && !live} changed={changed} />
         ) : (
@@ -657,6 +729,7 @@ export function MesaApp() {
         />
       )}
       {sheet === 'placed' && <PlacedPopup onClose={() => setSheet(null)} />}
+      {seatedAt > 0 && <SeatedPopup table={seatedAt} onClose={() => setSeatedAt(0)} />}
       {sheet === 'status' && (
         <TableStatusSheet
           view={view}
@@ -667,6 +740,7 @@ export function MesaApp() {
           error={error}
           onCancel={(orderId) => void cancel(orderId)}
           onBill={() => void bill()}
+          onLeave={() => void leave()}
           onClose={() => {
             setError('')
             setSheet(null)

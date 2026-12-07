@@ -14,6 +14,7 @@ import {
   scanUrl,
   seatings,
   sessionLeftMs,
+  splitLines,
   sessionLive,
   tabNames,
   tabTotal,
@@ -44,6 +45,7 @@ function tab(id: string, extra: Partial<Tab> = {}): Tab {
     paidWith: '',
     names: [],
     approved: false,
+    removed: [],
     ...extra,
   }
 }
@@ -136,7 +138,7 @@ describe('queue', () => {
 describe('housekeeping done by the admin panel', () => {
   it('keeps a seated table that never ordered, however long it waits', () => {
     const tabs = [seated('idle', 1), tab('w1', { openedAtMs: T0 + 10 * MIN, ordered: true })]
-    const plan = housekeeping(1, [slot(1, 'idle')], tabs, T0 + 3 * 60 * MIN)
+    const plan = housekeeping(1, [slot(1, 'idle')], tabs, T0 + 3 * 60 * MIN, [])
     expect(plan.expire).toEqual([])
     expect(plan.seat).toEqual([])
   })
@@ -147,14 +149,48 @@ describe('housekeeping done by the admin panel', () => {
       tab('stale', { openedAtMs: T0 }),
       tab('w1', { openedAtMs: T0 + 20 * MIN, ordered: true }),
     ]
-    const plan = housekeeping(1, [slot(1, 'done')], tabs, T0 + 31 * MIN)
+    const plan = housekeeping(1, [slot(1, 'done')], tabs, T0 + 31 * MIN, [])
     expect(plan.expire.map((entry) => entry.id)).toEqual(['stale'])
     expect(plan.seat.map((move) => [move.tab.id, move.table])).toEqual([['w1', 1]])
   })
 
+  it('counts live orders, not the ordered flag: a waiter whose orders were all refused leaves the line', () => {
+    const tabs = [seated('busy', 1, { ordered: true }), tab('w1', { ordered: true }), tab('w2', { openedAtMs: T0 + MIN })]
+    const refused = { ...order('o1', 'recusado', 900), tabId: 'w1' }
+    const sent = { ...order('o2', 'enviado', 900), tabId: 'w2' }
+    const plan = housekeeping(1, [slot(1, 'busy')], tabs, T0 + 31 * MIN, [refused, sent])
+    expect(plan.expire.map((entry) => entry.id)).toEqual(['w1'])
+    expect(plan.ordered.map(({ tab, ordered }) => [tab.id, ordered])).toEqual([['w2', true]])
+  })
+
+  it('syncs ordered back to false while the waiter is still inside the 30 minutes', () => {
+    const tabs = [tab('w1', { ordered: true })]
+    const cancelled = { ...order('o1', 'cancelado', 900), tabId: 'w1' }
+    const plan = housekeeping(0, [], tabs, T0 + 5 * MIN, [cancelled])
+    expect(plan.expire).toEqual([])
+    expect(plan.ordered.map(({ tab, ordered }) => [tab.id, ordered])).toEqual([['w1', false]])
+  })
+
+  it('keeps ordered when the panel has not seen the orders of that atendimento yet', () => {
+    const plan = housekeeping(0, [], [tab('w1', { ordered: true })], T0 + 40 * MIN, [])
+    expect(plan.expire).toEqual([])
+    expect(plan.ordered).toEqual([])
+  })
+
+  it('finds orders still pending on a closed atendimento', () => {
+    const tabs = [tab('gone', { state: 'fechado' }), tab('w1')]
+    const orders = [{ ...order('a', 'enviado', 900), tabId: 'gone' }, { ...order('b', 'recusado', 900), tabId: 'gone' }, { ...order('c', 'enviado', 900), tabId: 'w1' }]
+    expect(housekeeping(0, [], tabs, T0, orders).orphans.map((entry) => entry.id)).toEqual(['a'])
+  })
+
+  it('splits a big cart into orders of up to 12 lines', () => {
+    expect(splitLines(Array.from({ length: 25 }, (_, index) => index)).map((chunk) => chunk.length)).toEqual([12, 12, 1])
+    expect(splitLines([])).toEqual([])
+  })
+
   it('leaves live waiters alone', () => {
     const tabs = [seated('busy', 1, { ordered: true }), tab('w1', { openedAtMs: T0 + 20 * MIN })]
-    const plan = housekeeping(1, [slot(1, 'busy')], tabs, T0 + 31 * MIN)
+    const plan = housekeeping(1, [slot(1, 'busy')], tabs, T0 + 31 * MIN, [])
     expect(plan.expire).toEqual([])
     expect(plan.seat).toEqual([])
   })

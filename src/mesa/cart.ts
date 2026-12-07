@@ -1,4 +1,5 @@
-import type { CartLine } from '../lib/menu'
+import type { Product } from '../data/catalog'
+import { cartLineFor, type CartLine } from '../lib/menu'
 
 const KEY = 'smash.mesa.carrinho'
 /** A table cart outlives a reload or a new scan, not the evening. */
@@ -62,4 +63,31 @@ export function takeScan(): Scan {
   } catch {
     return { token: '', table: 0 }
   }
+}
+
+export type CartCheck = {
+  lines: CartLine[]
+  /** Names of lines taken out: the product is sold out or left the menu. */
+  removed: string[]
+  /** Names of lines whose price or add-ons changed in the menu. */
+  changed: string[]
+}
+
+/** Checks the cart against the menu right before sending. */
+export function checkCart(lines: CartLine[], products: Product[]): CartCheck {
+  const byId = new Map(products.map((product) => [product.id, product]))
+  const kept: CartLine[] = []
+  const removed: string[] = []
+  const changed: string[] = []
+  for (const line of lines) {
+    const product = byId.get(line.productId)
+    if (!product || !product.available) {
+      removed.push(line.name)
+      continue
+    }
+    const fresh = cartLineFor(product, line.note, line.extraIds ?? [])
+    if (fresh.priceCents !== line.priceCents || fresh.name !== line.name) changed.push(fresh.name)
+    kept.push({ ...line, ...fresh, image: line.image || fresh.image })
+  }
+  return { lines: kept, removed, changed }
 }

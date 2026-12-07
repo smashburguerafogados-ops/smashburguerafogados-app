@@ -171,3 +171,24 @@ export async function expireTab(tab: Tab, slots: TableSlot[]): Promise<void> {
   freeSlotWrite(batch, tab, slots)
   await batch.commit()
 }
+
+/** The admin takes a waiting atendimento out of the queue; its orders not yet accepted are cancelled. */
+export async function removeFromQueue(tab: Tab, orders: TableOrder[]): Promise<void> {
+  const batch = writeBatch(db)
+  batch.update(doc(db, 'tabs', tab.id), { state: 'fechado', closedAt: serverTimestamp(), billAck: true, leftQueue: true })
+  for (const order of orders) {
+    if (order.tabId === tab.id && order.status === 'enviado') {
+      batch.update(doc(db, 'tableOrders', order.id), {
+        status: 'cancelado',
+        reason: 'Removido da fila pelo atendente.',
+        updatedAt: serverTimestamp(),
+      })
+    }
+  }
+  await batch.commit()
+}
+
+/** Phones read `ordered` to know whether a waiting atendimento still has live orders. */
+export async function setOrdered(tabId: string, ordered: boolean): Promise<void> {
+  await updateDoc(doc(db, 'tabs', tabId), { ordered })
+}

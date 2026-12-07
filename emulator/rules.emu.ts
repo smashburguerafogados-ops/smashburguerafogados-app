@@ -640,6 +640,47 @@ describe('QR per table and approval (S1, S12, S31)', () => {
   })
 })
 
+describe('queue and orders from the new phones (S5, S8, S10, S30)', () => {
+  it('sends a big cart as several orders of 12 lines with extraIds in one write', async () => {
+    const db = await seatedHost()
+    await setDoc(doc(admin(), 'tableConfig', 'prices'), PRICES)
+    const lines = Array.from({ length: 12 }, () => line('p1', 3400, 1, { extraIds: ['bacon', 'cheddar'] }))
+    const batch = writeBatch(db)
+    batch.set(doc(collection(db, 'tableOrders')), order('a1', 'tab1', { items: lines, totalCents: 3400 * 12 }))
+    batch.set(doc(collection(db, 'tableOrders')), order('a1', 'tab1', { items: lines.slice(0, 3), totalCents: 3400 * 3 }))
+    batch.update(doc(db, 'tabs', 'tab1'), { ordered: true })
+    await assertSucceeds(batch.commit())
+  })
+
+  it('records the try before joining, and the session needs that same code', async () => {
+    await seatedHost()
+    const db = await scan('b1')
+    const tries = doc(db, 'joinTries', 'b1')
+    await assertSucceeds(setDoc(tries, { code: '9999', tries: 1, firstAt: serverTimestamp() }))
+    await assertFails(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '9999' }))
+    const first = (await getDoc(tries)).data()?.firstAt
+    await assertSucceeds(setDoc(tries, { code: '1234', tries: 2, firstAt: first }))
+    await assertSucceeds(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '1234' }))
+  })
+
+  it('lets the admin take a waiting group out and keep ordered in step with live orders', async () => {
+    const db = await scan('w1')
+    await queueBatch(db, 'w1', 'wtab')
+    const ref = doc(collection(db, 'tableOrders'))
+    const send = writeBatch(db)
+    send.set(ref, order('w1', 'wtab'))
+    send.update(doc(db, 'tabs', 'wtab'), { ordered: true })
+    await assertSucceeds(send.commit())
+    await assertFails(updateDoc(doc(db, 'tabs', 'wtab'), { ordered: false }))
+    const staff = admin()
+    const remove = writeBatch(staff)
+    remove.update(doc(staff, 'tabs', 'wtab'), { state: 'fechado', closedAt: serverTimestamp(), billAck: true, leftQueue: true })
+    remove.update(doc(staff, 'tableOrders', ref.id), { status: 'cancelado', reason: 'Removido da fila pelo atendente.', updatedAt: serverTimestamp() })
+    await assertSucceeds(remove.commit())
+    await assertSucceeds(getDoc(ref))
+  })
+})
+
 describe('order totals and prices (S30)', () => {
   it('keeps the current limits until the admin saves the price list', async () => {
     const db = await seatedHost()

@@ -600,3 +600,25 @@
     width: 50mm;
   }
 }
+
+.mesa-banner--offline {
+  border-color: var(--closed);
+  color: var(--text);
+}
+
+.mesa-admin__list li.mesa-admin__waiting {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.mesa-admin__waiting span {
+  flex: 1 1 220px;
+  overflow-wrap: anywhere;
+}
+
+.mesa-admin__waiting .btn {
+  width: auto;
+  min-height: 44px;
+}

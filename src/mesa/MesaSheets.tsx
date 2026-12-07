@@ -48,7 +48,7 @@ export function TableCard({ view, code, leftMs, live, overText, onOpen }: TableC
         <>
           <p className="mesa-card__table">Fila de espera</p>
           <p className="mesa-card__code">
-            Você é o {view.position}º da fila. Pode pedir: quando uma mesa liberar, ela é sua.
+            Você é o {view.position}º da fila. Pode pedir: quando uma mesa liberar, ela é sua. Avisamos com som e vibração.
           </p>
         </>
       )}
@@ -128,6 +128,24 @@ export function TableCartSheet({ lines, blocked, busy, error, onRemove, onSend, 
   )
 }
 
+/** The queue moved: the group's table is ready. */
+export function SeatedPopup({ table, onClose }: { table: number; onClose: () => void }) {
+  return (
+    <Overlay label="Sua mesa está pronta" onClose={onClose} variant="popup">
+      <p className="eyebrow">Fila de espera</p>
+      <h2>Sua mesa está pronta</h2>
+      <p>
+        Vá para a <strong>Mesa {table}</strong>. Os pedidos de vocês vão para lá.
+      </p>
+      <div className="actions">
+        <button type="button" className="btn" onClick={onClose}>
+          Indo para a Mesa {table}
+        </button>
+      </div>
+    </Overlay>
+  )
+}
+
 /** After sending: how paying works. */
 export function PlacedPopup({ onClose }: { onClose: () => void }) {
   return (
@@ -156,11 +174,12 @@ type StatusProps = {
   error: string
   onCancel: (orderId: string) => void
   onBill: () => void
+  onLeave: () => void
   onClose: () => void
 }
 
 /** The table's orders and the bill. Works after the 30 minutes too. */
-export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, onCancel, onBill, onClose }: StatusProps) {
+export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, onCancel, onBill, onLeave, onClose }: StatusProps) {
   const tab = view.kind === 'none' ? null : view.tab
   const total = tabTotal(orders)
   const open = tab !== null && tab.state !== 'fechado'
@@ -182,8 +201,12 @@ export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, o
                 <span>{formatClock(order.createdAtMs)}</span>
               </div>
               <p className="mesa-order__status" role="status">
-                {order.status === 'enviado' && awaiting ? 'Enviado, aguardando o atendente aprovar' : CUSTOMER_STATUS[order.status]}
-                {order.status === 'recusado' && order.reason ? ` · ${order.reason}` : ''}
+                {order.pending
+                  ? 'Enviando…'
+                  : order.status === 'enviado' && awaiting
+                    ? 'Enviado, aguardando o atendente aprovar'
+                    : CUSTOMER_STATUS[order.status]}
+                {(order.status === 'recusado' || order.status === 'cancelado') && order.reason ? ` · ${order.reason}` : ''}
               </p>
               <ul className="order-items">
                 {order.items.map((item, index) => (
@@ -221,16 +244,37 @@ export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, o
           {error}
         </p>
       )}
-      {tab?.billRequested && open ? (
+      {tab?.billRequested && open && !tab.billAck ? (
         <p className="mesa-note" role="status">
           Conta pedida às {formatClock(tab.billRequestedAtMs)}. Já vamos até você.
         </p>
+      ) : tab?.billRequested && open ? (
+        <>
+          <p className="mesa-note" role="status">
+            O atendente já viu seu pedido de conta. Se ninguém veio, chame de novo.
+          </p>
+          <button type="button" className="btn btn--ghost" disabled={busy === 'bill'} onClick={onBill}>
+            {busy === 'bill' ? 'Avisando...' : 'Chamar de novo'}
+          </button>
+        </>
       ) : (
         canBill && (
           <button type="button" className="btn" disabled={busy === 'bill'} onClick={onBill}>
             {busy === 'bill' ? 'Avisando...' : 'Pedir a conta'}
           </button>
         )
+      )}
+      {view.kind === 'queue' && view.tab.hostUid === myUid && (
+        <button
+          type="button"
+          className="text-btn"
+          disabled={busy === 'leave'}
+          onClick={() => {
+            if (window.confirm('Sair da fila? Os pedidos ainda não aceitos são cancelados.')) onLeave()
+          }}
+        >
+          {busy === 'leave' ? 'Saindo...' : 'Sair da fila'}
+        </button>
       )}
     </Overlay>
   )
