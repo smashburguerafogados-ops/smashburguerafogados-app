@@ -81,18 +81,28 @@ rules_version = '2';
 // Table app (separate site, same project):
 // tableConfig/salon { openTables } is public; only an admin sets how many
 // tables are open. tableConfig/access { token } is the token printed in the
-// salon QR Code. Only an admin reads or rotates it; rotating it ends every
-// table session at once.
+// QR Codes (one per table plus the entrance one; all carry the same token).
+// Only an admin reads or rotates it; rotating it ends every table session at
+// once. tableConfig/status { open, qrChangedAt } is public: the table app's
+// own open switch (apart from the delivery switch; the weekly schedule still
+// counts) and when the QR token last changed, so a phone can say "QR trocado".
+// tableConfig/prices { products: { id: { cents, extras: { id: cents } } } } is
+// the admin's copy of the menu prices, kept by the table admin panel. When
+// it exists, table orders are checked against it.
 // tableSessions/{uid} is one phone: { name, token, startedAt, tabId, joinCode }.
 // Every scan writes startedAt == request.time with the QR token, so the 30
 // minutes run on the server clock. Other writes keep startedAt and only work
 // inside those 30 minutes. tabId is the phone's atendimento: empty, the one
 // it already had, one it hosts, or one it joined with the table code.
 // tabs/{tabId} is one atendimento (one bill): state 'fila' (waiting, table 0),
-// 'mesa' (seated) or 'fechado'. Signed-in people read it to find free tables
-// and the order of the queue. The host creates it with a live session. A
-// member marks it ordered, asks for the bill, and the host seats it from the
-// queue onto a free table. Everything else (closing, totals) is the admin.
+// 'mesa' (seated) or 'fechado'. Signed-in people read open ones to find free
+// tables and the order of the queue. A closed one (total, payment, names) is
+// read only by its host, its members and the admin, or by id while a table
+// still points at it, so a phone can see that table is free. The host creates
+// it with a live session. A member marks it ordered and asks for the bill (again
+// after the admin answered), the host seats it from the queue onto a free
+// table or leaves the queue. Everything else (closing, reopening, moving,
+// approving, names) is the admin. A uid in tabs.removed cannot join again.
 // tabCodes/{tabId} is the 4-digit code that lets others join the table. Only
 // the host, the members and the admin read it.
 // tables/{number} points at the atendimento seated there. A table can be taken
@@ -101,12 +111,25 @@ rules_version = '2';
 // order and "lowest free number" are kept by the apps; the rules keep one
 // atendimento per table and only open tables.
 // tableOrders: a member with a live session creates an order for their own
-// atendimento with status 'enviado' while the shop is open. They read their
+// atendimento with status 'enviado' while the shop is open (schedule) and the
+// table switch is on, with up to 50 lines. Once tableConfig/prices exists, an
+// order has up to 12 lines (the app splits bigger carts), totalCents is the
+// sum of the lines, every quantity is a whole number above zero, and no line
+// costs less than its product's base price. Extras are checked by the admin
+// panel, not here. They read their
 // own orders and those of their atendimento, and may cancel their own while
 // it is still 'enviado'. The admin accepts ('preparo') and marks ready
 // ('pronto') only once the atendimento is seated.
-// faturamento/mesa_{tabId} is written by the admin when an atendimento closes,
-// for the total saved on the closed atendimento.
+// faturamento/mesa_{tabId} is written by the admin when an atendimento closes
+// paid (pix, cartao or dinheiro), for the total saved on the closed
+// atendimento. "Não pago" and "Cortesia" stay out. Reopening the atendimento
+// removes it (the refund); closing again records it again.
+// joinTries/{uid} is the last table code a phone tried. Joining a table needs
+// it to match, and a phone gets 5 tries every 3 hours. Phones without the
+// document still join as before.
+// tableCalls/{uid} is a phone calling the staff (the table it scanned is
+// taken, or it wants a waiter). The admin reads and clears it.
+// Names typed by customers cannot carry control or text-direction characters.
 //
 // connection_tests is locked. Everything else is denied.
 
@@ -314,14 +337,23 @@ service cloud.firestore {
         && data.totalCents > 0
         && data.totalCents == tab.totalCents
         && data.finalizedAtMs is int
-        && tab.state == 'fechado';
+        && tab.state == 'fechado'
+        && tab.get('paidWith', '') in ['pix', 'cartao', 'dinheiro'];
+    }
+
+    function tableRevenueRefund(revenueId) {
+      return isAdmin()
+        && revenueId.matches('mesa_.+')
+        && resource.data.get('origem', '') == 'mesa'
+        && getAfter(tabPath(resource.data.tabId)).data.state != 'fechado';
     }
 
     match /faturamento/{orderId} {
       allow read: if isAdmin();
       allow create: if revenueCreate(orderId);
       allow create: if tableRevenueCreate(orderId);
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if tableRevenueRefund(orderId);
     }
 
     match /blocked/{phone} {
@@ -362,9 +394,43 @@ service cloud.firestore {
         && get(sessionPath(request.auth.uid)).data.tabId == tabId;
     }
 
+    function cleanName(name) {
+      return name is string
+        && name.size() > 0
+        && name.size() <= 40
+        && !name.matches('(?s).*[\\x{0}-\\x{1F}\\x{7F}-\\x{9F}\\x{202A}-\\x{202E}\\x{2066}-\\x{2069}].*');
+    }
+
+    function joinTryPath(uid) {
+      return /databases/$(database)/documents/joinTries/$(uid);
+    }
+
+    function joinTryOk(code) {
+      return !exists(joinTryPath(request.auth.uid))
+        || get(joinTryPath(request.auth.uid)).data.code == code;
+    }
+
+    function statusWrite() {
+      let data = request.resource.data;
+      return isAdmin()
+        && data.keys().hasOnly(['open', 'qrChangedAt'])
+        && data.get('open', true) is bool
+        && (!('qrChangedAt' in data) || data.qrChangedAt is timestamp);
+    }
+
+    function pricesWrite() {
+      let data = request.resource.data;
+      return isAdmin()
+        && data.keys().hasOnly(['products', 'updatedAt'])
+        && data.products is map
+        && data.updatedAt is timestamp;
+    }
+
     match /tableConfig/{configId} {
-      allow read: if configId == 'salon';
-      allow read: if configId == 'access' && isAdmin();
+      allow read: if configId == 'salon' || configId == 'status';
+      allow read: if (configId == 'access' || configId == 'prices') && isAdmin();
+      allow write: if configId == 'status' && statusWrite();
+      allow write: if configId == 'prices' && pricesWrite();
       allow write: if configId == 'salon' && isAdmin()
         && request.resource.data.keys().hasOnly(['openTables'])
         && request.resource.data.openTables is int
@@ -382,16 +448,16 @@ service cloud.firestore {
         || getAfter(tabPath(data.tabId)).data.hostUid == request.auth.uid
         || (data.joinCode.size() > 0
           && get(/databases/$(database)/documents/tabCodes/$(data.tabId)).data.code == data.joinCode
-          && get(tabPath(data.tabId)).data.state != 'fechado');
+          && get(tabPath(data.tabId)).data.state != 'fechado'
+          && !(request.auth.uid in get(tabPath(data.tabId)).data.get('removed', []))
+          && joinTryOk(data.joinCode));
     }
 
     function sessionWrite(uid) {
       let data = request.resource.data;
       return signedInAs(uid)
         && data.keys().hasOnly(['name', 'token', 'startedAt', 'tabId', 'joinCode'])
-        && data.name is string
-        && data.name.size() > 0
-        && data.name.size() <= 40
+        && cleanName(data.name)
         && data.tabId is string
         && data.joinCode is string
         && data.token == tableToken()
@@ -465,10 +531,26 @@ service cloud.firestore {
         && tabMember(tabId);
     }
 
+    function tabLeave() {
+      let data = request.resource.data;
+      return request.auth != null
+        && resource.data.hostUid == request.auth.uid
+        && resource.data.state == 'fila'
+        && data.diff(resource.data).affectedKeys().hasOnly(['state', 'closedAt', 'leftQueue'])
+        && data.state == 'fechado'
+        && data.closedAt == request.time
+        && data.leftQueue == true;
+    }
+
     match /tabs/{tabId} {
-      allow read: if request.auth != null;
+      allow read: if isAdmin();
+      allow read: if request.auth != null && resource.data.state in ['fila', 'mesa'];
+      allow read: if request.auth != null && resource.data.hostUid == request.auth.uid;
+      allow read: if tabMember(tabId);
+      allow get: if request.auth != null && resource.data.table > 0
+        && get(/databases/$(database)/documents/tables/$(string(resource.data.table))).data.tabId == tabId;
       allow create: if tabCreate(tabId);
-      allow update: if isAdmin() || tabSeat(tabId) || tabOrdered(tabId) || tabBill(tabId);
+      allow update: if isAdmin() || tabSeat(tabId) || tabOrdered(tabId) || tabBill(tabId) || tabLeave();
       allow delete: if isAdmin();
     }
 
@@ -514,6 +596,47 @@ service cloud.firestore {
       allow delete: if isAdmin();
     }
 
+    function salonOn() {
+      let path = /databases/$(database)/documents/tableConfig/status;
+      return !exists(path) || get(path).data.get('open', true) == true;
+    }
+
+    // Unrolled on purpose: a helper per line costs more than the 1000
+    // expressions a request may evaluate. 12 lines is what fits.
+    function pricedLinesOk(items, prices) {
+      return (items.size() <= 0 || (items[0].qty is int && items[0].qty > 0 && items[0].priceCents >= prices[items[0].productId].cents))
+        && (items.size() <= 1 || (items[1].qty is int && items[1].qty > 0 && items[1].priceCents >= prices[items[1].productId].cents))
+        && (items.size() <= 2 || (items[2].qty is int && items[2].qty > 0 && items[2].priceCents >= prices[items[2].productId].cents))
+        && (items.size() <= 3 || (items[3].qty is int && items[3].qty > 0 && items[3].priceCents >= prices[items[3].productId].cents))
+        && (items.size() <= 4 || (items[4].qty is int && items[4].qty > 0 && items[4].priceCents >= prices[items[4].productId].cents))
+        && (items.size() <= 5 || (items[5].qty is int && items[5].qty > 0 && items[5].priceCents >= prices[items[5].productId].cents))
+        && (items.size() <= 6 || (items[6].qty is int && items[6].qty > 0 && items[6].priceCents >= prices[items[6].productId].cents))
+        && (items.size() <= 7 || (items[7].qty is int && items[7].qty > 0 && items[7].priceCents >= prices[items[7].productId].cents))
+        && (items.size() <= 8 || (items[8].qty is int && items[8].qty > 0 && items[8].priceCents >= prices[items[8].productId].cents))
+        && (items.size() <= 9 || (items[9].qty is int && items[9].qty > 0 && items[9].priceCents >= prices[items[9].productId].cents))
+        && (items.size() <= 10 || (items[10].qty is int && items[10].qty > 0 && items[10].priceCents >= prices[items[10].productId].cents))
+        && (items.size() <= 11 || (items[11].qty is int && items[11].qty > 0 && items[11].priceCents >= prices[items[11].productId].cents));
+    }
+
+    function orderLinesOk(items, totalCents) {
+      let path = /databases/$(database)/documents/tableConfig/prices;
+      return !exists(path)
+        || (items.size() <= 12
+          && totalCents == (items.size() > 0 ? items[0].priceCents * items[0].qty : 0)
+          + (items.size() > 1 ? items[1].priceCents * items[1].qty : 0)
+          + (items.size() > 2 ? items[2].priceCents * items[2].qty : 0)
+          + (items.size() > 3 ? items[3].priceCents * items[3].qty : 0)
+          + (items.size() > 4 ? items[4].priceCents * items[4].qty : 0)
+          + (items.size() > 5 ? items[5].priceCents * items[5].qty : 0)
+          + (items.size() > 6 ? items[6].priceCents * items[6].qty : 0)
+          + (items.size() > 7 ? items[7].priceCents * items[7].qty : 0)
+          + (items.size() > 8 ? items[8].priceCents * items[8].qty : 0)
+          + (items.size() > 9 ? items[9].priceCents * items[9].qty : 0)
+          + (items.size() > 10 ? items[10].priceCents * items[10].qty : 0)
+          + (items.size() > 11 ? items[11].priceCents * items[11].qty : 0)
+          && pricedLinesOk(items, get(path).data.products));
+    }
+
     function tableOrderCreate() {
       let data = request.resource.data;
       let session = get(sessionPath(request.auth.uid)).data;
@@ -528,9 +651,7 @@ service cloud.firestore {
         && get(tabPath(data.tabId)).data.state != 'fechado'
         && data.status == 'enviado'
         && data.reason == ''
-        && data.customerName is string
-        && data.customerName.size() > 0
-        && data.customerName.size() <= 40
+        && cleanName(data.customerName)
         && data.items is list
         && data.items.size() > 0
         && data.items.size() <= 50
@@ -539,7 +660,9 @@ service cloud.firestore {
         && data.createdAtMs is int
         && data.createdAt == request.time
         && data.updatedAt == request.time
-        && shopIsOpen();
+        && shopIsOpen()
+        && salonOn()
+        && orderLinesOk(data.items, data.totalCents);
     }
 
     function tableOrderCancel() {
@@ -566,6 +689,46 @@ service cloud.firestore {
       allow create: if tableOrderCreate();
       allow update: if tableOrderAdmin() || tableOrderCancel();
       allow delete: if isAdmin();
+    }
+
+    function joinTryWrite(uid) {
+      let data = request.resource.data;
+      let fresh = resource == null || request.time > resource.data.firstAt + duration.value(3, 'h');
+      return signedInAs(uid)
+        && data.keys().hasOnly(['code', 'tries', 'firstAt'])
+        && data.code is string
+        && data.code.matches('[0-9]{4}')
+        && liveSession(get(sessionPath(uid)).data)
+        && (fresh
+          ? data.tries == 1 && data.firstAt == request.time
+          : data.tries == resource.data.tries + 1 && data.firstAt == resource.data.firstAt && data.tries <= 5);
+    }
+
+    match /joinTries/{uid} {
+      allow read: if isAdmin();
+      allow read: if signedInAs(uid);
+      allow create, update: if joinTryWrite(uid);
+      allow delete: if isAdmin();
+    }
+
+    function tableCallWrite(uid) {
+      let data = request.resource.data;
+      return signedInAs(uid)
+        && data.keys().hasOnly(['table', 'name', 'reason', 'createdAt'])
+        && data.table is int
+        && data.table >= 0
+        && data.table <= openTables()
+        && cleanName(data.name)
+        && data.reason in ['ocupada', 'atendente']
+        && data.createdAt == request.time
+        && liveSession(get(sessionPath(uid)).data);
+    }
+
+    match /tableCalls/{uid} {
+      allow read: if isAdmin();
+      allow read: if signedInAs(uid);
+      allow create, update: if tableCallWrite(uid);
+      allow delete: if isAdmin() || signedInAs(uid);
     }
 
     match /blockedNotes/{phone} {
