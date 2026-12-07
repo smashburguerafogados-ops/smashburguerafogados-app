@@ -60,6 +60,7 @@ export function parseTab(id: string, data: Data): Tab {
     closedAtMs: millis(data.closedAt),
     paidWith: text(data.paidWith),
     names: Array.isArray(data.names) ? data.names.filter((name): name is string => typeof name === 'string' && name !== '') : [],
+    approved: data.approved === true,
   }
 }
 
@@ -116,6 +117,47 @@ export function watchSalon(onNext: (openTables: number) => void, onError: () => 
   return onSnapshot(
     doc(db, 'tableConfig', 'salon'),
     (snapshot) => onNext(snapshot.exists() ? whole((snapshot.data() as Data).openTables) : 0),
+    () => onError(),
+  )
+}
+
+export type SalonStatus = { open: boolean; qrChangedAtMs: number | null }
+
+/** tableConfig/status: the table app's own switch and when the QR last changed. */
+export function watchStatus(onNext: (status: SalonStatus) => void, onError: () => void): () => void {
+  return onSnapshot(
+    doc(db, 'tableConfig', 'status'),
+    (snapshot) => {
+      const data = snapshot.exists() ? dataOf(snapshot) : {}
+      onNext({ open: data.open !== false, qrChangedAtMs: millis(data.qrChangedAt) })
+    },
+    () => onError(),
+  )
+}
+
+export type CallReason = 'ocupada' | 'atendente'
+
+export type StaffCall = { uid: string; table: number; name: string; reason: CallReason; createdAtMs: number | null }
+
+export function parseCall(uid: string, data: Data): StaffCall {
+  return {
+    uid,
+    table: whole(data.table),
+    name: text(data.name),
+    reason: data.reason === 'ocupada' ? 'ocupada' : 'atendente',
+    createdAtMs: millis(data.createdAt),
+  }
+}
+
+/** The phone calls the staff, at the table it scanned (0 at the entrance). One open call per phone. */
+export async function callStaff(session: TableSession, table: number, reason: CallReason): Promise<void> {
+  await setDoc(doc(db, 'tableCalls', session.uid), { table, name: session.name, reason, createdAt: serverTimestamp() })
+}
+
+export function watchMyCall(uid: string, onNext: (call: StaffCall | null) => void, onError: () => void): () => void {
+  return onSnapshot(
+    doc(db, 'tableCalls', uid),
+    (snapshot: DocumentSnapshot) => onNext(snapshot.exists() ? parseCall(uid, dataOf(snapshot)) : null),
     () => onError(),
   )
 }
@@ -179,13 +221,22 @@ export function watchTabOrders(tabId: string, onNext: (orders: TableOrder[]) => 
   )
 }
 
+/** Names cannot carry control or text-direction characters (the rules refuse them). */
+export function cleanName(name: string): string {
+  return name
+    .replace(/[\u0000-\u001F\u007F-\u009F\u202A-\u202E\u2066-\u2069]/g, ' ')
+    .trim()
+    .replace(/\s+/g, ' ')
+    .slice(0, 40)
+}
+
 /**
  * A scan: the QR token and the server time start (or restart) the 30 minutes.
  * The phone keeps its atendimento unless that one is over.
  */
 export async function startSession(uid: string, name: string, token: string, keep: TableSession | null): Promise<void> {
   await setDoc(doc(db, 'tableSessions', uid), {
-    name: name.trim().replace(/\s+/g, ' ').slice(0, 40),
+    name: cleanName(name),
     token,
     startedAt: serverTimestamp(),
     tabId: keep?.tabId ?? '',

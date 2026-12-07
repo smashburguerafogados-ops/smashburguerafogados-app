@@ -22,10 +22,11 @@ import { watchRemoteCatalog } from '../lib/remoteCatalog'
 import { useSectionSpy } from '../lib/sectionSpy'
 import { useShop } from '../lib/shop'
 import { auth, authReady } from './firebase'
-import { readTableCart, saveTableCart, takeScanToken } from './cart'
+import { readTableCart, saveTableCart, takeScan } from './cart'
 import {
   JoinRefused,
   TableTaken,
+  callStaff,
   cancelTableOrder,
   forgetTab,
   joinQueue,
@@ -35,16 +36,23 @@ import {
   seatFromQueue,
   startSession,
   takeTable,
+  watchMyCall,
   watchOpenTabs,
   watchSalon,
   watchSession,
+  watchStatus,
   watchTab,
   watchTabCode,
   watchTabOrders,
   watchTables,
+  type SalonStatus,
+  type StaffCall,
 } from './data'
 import {
+  needsApproval,
+  qrChanged,
   queuePosition,
+  scanChoice,
   seatings,
   sessionLeftMs,
   sessionLive,
@@ -54,11 +62,12 @@ import {
   type TableSession,
   type TableSlot,
 } from './logic'
-import { ChoiceStep, JoinStep, NameStep, ScanNotice } from './MesaSteps'
+import { ChoiceStep, FreeTableStep, JoinStep, NameStep, ScanNotice, TakenTableStep } from './MesaSteps'
 import { PlacedPopup, TableCard, TableCartSheet, TableStatusSheet, type TableView } from './MesaSheets'
 import { useNow } from './useNow'
 
-type Step = 'name' | 'choose' | 'join' | 'menu'
+type Step = 'name' | 'scan' | 'join' | 'menu'
+type Feed = 'salon' | 'tables' | 'tabs'
 type Sheet = 'cart' | 'status' | 'placed' | null
 
 function useAnonymousUid(): { uid: string; failed: boolean } {
@@ -97,7 +106,7 @@ function viewOf(tab: Tab | null, tabs: Tab[], now: number): TableView {
 /** The customer side of the table app, at the root of its own site. */
 export function MesaApp() {
   const { uid, failed } = useAnonymousUid()
-  const [token] = useState(takeScanToken)
+  const [{ token, table: scanTable }] = useState(takeScan)
   const now = useNow()
   const shop = useShop()
   const [session, setSession] = useState<TableSession | null>(null)
@@ -105,6 +114,9 @@ export function MesaApp() {
   const [openTables, setOpenTables] = useState(0)
   const [slots, setSlots] = useState<TableSlot[]>([])
   const [tabs, setTabs] = useState<Tab[]>([])
+  const [feeds, setFeeds] = useState<Feed[]>([])
+  const [status, setStatus] = useState<SalonStatus>({ open: true, qrChangedAtMs: null })
+  const [myCall, setMyCall] = useState<StaffCall | null>(null)
   const [tab, setTab] = useState<Tab | null>(null)
   const [tabFor, setTabFor] = useState('')
   const [code, setCode] = useState('')
@@ -142,6 +154,7 @@ export function MesaApp() {
 
   useEffect(() => {
     if (!uid) return
+    const loaded = (feed: Feed) => setFeeds((current) => (current.includes(feed) ? current : [...current, feed]))
     const stops = [
       watchSession(
         uid,
@@ -151,9 +164,29 @@ export function MesaApp() {
         },
         () => setSessionLoaded(true),
       ),
-      watchSalon(setOpenTables, () => undefined),
-      watchTables(setSlots, () => undefined),
-      watchOpenTabs(setTabs, () => undefined),
+      watchSalon(
+        (next) => {
+          setOpenTables(next)
+          loaded('salon')
+        },
+        () => loaded('salon'),
+      ),
+      watchTables(
+        (next) => {
+          setSlots(next)
+          loaded('tables')
+        },
+        () => loaded('tables'),
+      ),
+      watchOpenTabs(
+        (next) => {
+          setTabs(next)
+          loaded('tabs')
+        },
+        () => loaded('tabs'),
+      ),
+      watchStatus(setStatus, () => undefined),
+      watchMyCall(uid, setMyCall, () => setMyCall(null)),
     ]
     return () => stops.forEach((stop) => stop())
   }, [uid])
@@ -185,10 +218,16 @@ export function MesaApp() {
   }, [tabId])
 
   const view = viewOf(tab, tabs, now)
-  const live = sessionLive(session, now)
+  const changed = qrChanged(session, status.qrChangedAtMs)
+  const live = sessionLive(session, now) && !changed
+  const overText = changed
+    ? 'O QR Code foi trocado. Escaneie o QR Code novo da mesa para pedir.'
+    : 'Seu acesso de 30 minutos acabou. Para pedir mais, escaneie o QR Code de novo.'
   const leftMs = sessionLeftMs(session, now)
   const activeTab = view.kind === 'seated' || view.kind === 'queue' ? view.tab : null
   const newcomerTable = tableForNewcomer(openTables, slots, tabs, now)
+  const choice = scanChoice(scanTable, openTables, slots, tabs, tabFor === tabId ? tab : null, uid)
+  const feedsReady = feeds.length === 3
 
   useEffect(() => {
     if (!activeTab || activeTab.state !== 'fila' || activeTab.hostUid !== uid || seating.current) return
@@ -203,10 +242,10 @@ export function MesaApp() {
   }, [activeTab, uid, openTables, slots, tabs, now])
 
   useEffect(() => {
-    if (!scanned || !session || step !== 'name') return
+    if (!scanned || !session || step !== 'name' || !feedsReady) return
     if (session.tabId && tabFor !== session.tabId) return
-    setStep(activeTab ? 'menu' : 'choose')
-  }, [scanned, session, step, tabFor, activeTab])
+    setStep(choice.kind === 'mine' ? 'menu' : 'scan')
+  }, [scanned, session, step, tabFor, feedsReady, choice.kind])
 
   async function scan(name: string) {
     if (!uid) return
@@ -216,8 +255,12 @@ export function MesaApp() {
       const keep = session && view.kind !== 'closed' ? session : null
       await startSession(uid, name, token, keep)
       setScanned(true)
-    } catch {
-      setError('Não foi possível validar o QR Code. Escaneie de novo o QR Code do salão.')
+    } catch (failure) {
+      setError(
+        (failure as { code?: unknown } | null)?.code === 'permission-denied'
+          ? 'Este QR Code foi trocado e não vale mais. Escaneie o QR Code novo da mesa.'
+          : 'Não foi possível validar o QR Code. Confira a internet e escaneie de novo.',
+      )
     } finally {
       setBusy('')
     }
@@ -228,20 +271,31 @@ export function MesaApp() {
     setBusy('take')
     setError('')
     try {
-      if (session?.tabId) await forgetTab(uid)
-      if (newcomerTable !== null) {
-        try {
-          await takeTable(uid, newcomerTable)
-        } catch (failure) {
-          if (!(failure instanceof TableTaken)) throw failure
+      if (choice.kind === 'free' && choice.fromQueue && activeTab) {
+        await seatFromQueue(activeTab.id, choice.table)
+      } else if (choice.kind === 'free') {
+        if (session?.tabId) await forgetTab(uid)
+        await takeTable(uid, choice.table)
+      } else {
+        if (session?.tabId) await forgetTab(uid)
+        if (newcomerTable !== null) {
+          try {
+            await takeTable(uid, newcomerTable)
+          } catch (failure) {
+            if (!(failure instanceof TableTaken)) throw failure
+            await joinQueue(uid)
+          }
+        } else {
           await joinQueue(uid)
         }
-      } else {
-        await joinQueue(uid)
       }
       setStep('menu')
-    } catch {
-      setError('Não foi possível separar a mesa. Escaneie o QR Code de novo e tente outra vez.')
+    } catch (failure) {
+      setError(
+        failure instanceof TableTaken && choice.kind === 'free'
+          ? `A Mesa ${choice.table} acabou de ser ocupada.`
+          : 'Não foi possível separar a mesa. Escaneie o QR Code de novo e tente outra vez.',
+      )
     } finally {
       setBusy('')
     }
@@ -261,12 +315,25 @@ export function MesaApp() {
     }
   }
 
+  async function call() {
+    if (!session) return
+    setBusy('call')
+    setError('')
+    try {
+      await callStaff(session, choice.kind === 'taken' ? choice.table : 0, choice.kind === 'taken' ? 'ocupada' : 'atendente')
+    } catch {
+      setError('Não foi possível chamar o atendente. Acene para a equipe.')
+    } finally {
+      setBusy('')
+    }
+  }
+
   const blocked = !shop.online
     ? `Loja fechada. ${shop.notice}`
     : !activeTab
-      ? 'Escaneie o QR Code do salão e pegue uma mesa para pedir.'
+      ? 'Escaneie o QR Code da mesa e pegue a mesa para pedir.'
       : !live
-        ? 'Seu acesso de 30 minutos acabou. Escaneie o QR Code de novo para pedir.'
+        ? overText
         : ''
 
   async function send() {
@@ -352,7 +419,44 @@ export function MesaApp() {
     )
   }
 
-  if (step === 'choose' && session) {
+  if (step === 'scan' && session && (choice.kind === 'free' || choice.kind === 'taken' || choice.kind === 'closed')) {
+    return (
+      <main className="mesa-shell">
+        {choice.kind === 'free' ? (
+          <FreeTableStep
+            name={session.name}
+            table={choice.table}
+            fromQueue={choice.fromQueue}
+            busy={busy === 'take'}
+            error={error}
+            onTake={() => void take()}
+            onJoin={() => {
+              setError('')
+              setStep('join')
+            }}
+            onBrowse={() => setStep('menu')}
+          />
+        ) : (
+          <TakenTableStep
+            name={session.name}
+            table={choice.table}
+            closed={choice.kind === 'closed'}
+            called={myCall !== null}
+            busy={busy === 'call'}
+            error={error}
+            onJoin={() => {
+              setError('')
+              setStep('join')
+            }}
+            onCall={() => void call()}
+            onBrowse={() => setStep('menu')}
+          />
+        )}
+      </main>
+    )
+  }
+
+  if (step === 'scan' && session && choice.kind === 'entrance') {
     return (
       <main className="mesa-shell">
         <ChoiceStep
@@ -375,12 +479,13 @@ export function MesaApp() {
     return (
       <main className="mesa-shell">
         <JoinStep
+          table={choice.kind === 'taken' ? choice.table : undefined}
           busy={busy === 'join'}
           error={error}
           onSubmit={(table, joinCode) => void join(table, joinCode)}
           onBack={() => {
             setError('')
-            setStep('choose')
+            setStep('scan')
           }}
         />
       </main>
@@ -440,12 +545,12 @@ export function MesaApp() {
         ) : null}
 
         {view.kind === 'none' ? (
-          <ScanNotice expired={Boolean(session) && !live} />
+          <ScanNotice expired={Boolean(session) && !live} changed={changed} />
         ) : (
-          <TableCard view={view} code={code} leftMs={leftMs} live={live} onOpen={() => setSheet('status')} />
+          <TableCard view={view} code={code} leftMs={leftMs} live={live} overText={overText} onOpen={() => setSheet('status')} />
         )}
         {view.kind === 'none' && session && live && (
-          <button type="button" className="btn mesa-take" onClick={() => setStep('choose')}>
+          <button type="button" className="btn mesa-take" onClick={() => setStep('scan')}>
             Pegar uma mesa
           </button>
         )}
@@ -556,6 +661,7 @@ export function MesaApp() {
         <TableStatusSheet
           view={view}
           orders={orders}
+          awaiting={activeTab !== null && needsApproval(activeTab, orders)}
           myUid={uid}
           busy={busy}
           error={error}

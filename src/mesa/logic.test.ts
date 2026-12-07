@@ -5,9 +5,12 @@ import {
   housekeeping,
   makeJoinCode,
   makeToken,
+  needsApproval,
   pendingBills,
+  qrChanged,
   queue,
   queuePosition,
+  scanChoice,
   scanUrl,
   seatings,
   sessionLeftMs,
@@ -40,6 +43,7 @@ function tab(id: string, extra: Partial<Tab> = {}): Tab {
     closedAtMs: null,
     paidWith: '',
     names: [],
+    approved: false,
     ...extra,
   }
 }
@@ -180,6 +184,67 @@ describe('codes and QR', () => {
     expect(token).toHaveLength(24)
     expect(makeToken()).not.toBe(makeToken())
     expect(scanUrl('https://smashburguerafogados-mesa.web.app/', token)).toBe(`https://smashburguerafogados-mesa.web.app/?t=${token}`)
+    expect(scanUrl('https://smashburguerafogados-mesa.web.app', token, 4)).toBe(`https://smashburguerafogados-mesa.web.app/?t=${token}&m=4`)
+  })
+
+  it('says the QR changed only when the admin generated one after the scan', () => {
+    expect(qrChanged({ startedAtMs: T0 }, T0 + 1)).toBe(true)
+    expect(qrChanged({ startedAtMs: T0 }, T0 - 1)).toBe(false)
+    expect(qrChanged({ startedAtMs: T0 }, null)).toBe(false)
+    expect(qrChanged(null, T0)).toBe(false)
+    expect(qrChanged({ startedAtMs: null }, T0)).toBe(false)
+  })
+})
+
+describe('scanChoice (one QR per table)', () => {
+  const slots = [slot(1, 'a'), slot(2, '')]
+  const tabs = [seated('a', 1), tab('w', { hostUid: 'me', openedAtMs: T0 })]
+
+  it('offers the scanned table when free, even with people in the queue', () => {
+    expect(scanChoice(2, 3, slots, tabs, null, 'me')).toEqual({ kind: 'free', table: 2, fromQueue: false })
+    expect(scanChoice(3, 3, slots, tabs, null, 'me')).toEqual({ kind: 'free', table: 3, fromQueue: false })
+  })
+
+  it('never seats a newcomer at a table another group holds', () => {
+    expect(scanChoice(1, 3, slots, tabs, null, 'me')).toEqual({ kind: 'taken', table: 1 })
+    expect(scanChoice(5, 3, slots, tabs, null, 'me')).toEqual({ kind: 'closed', table: 5 })
+  })
+
+  it('takes the phone back to its own atendimento', () => {
+    const mine = seated('a', 1, { hostUid: 'me' })
+    expect(scanChoice(1, 3, slots, tabs, mine, 'me')).toEqual({ kind: 'mine' })
+    expect(scanChoice(2, 3, slots, tabs, mine, 'me')).toEqual({ kind: 'mine' })
+    expect(scanChoice(0, 3, slots, tabs, mine, 'me')).toEqual({ kind: 'mine' })
+  })
+
+  it('moves the host of a waiting atendimento to the free table they scanned', () => {
+    const waiting = tabs[1]
+    expect(scanChoice(2, 3, slots, tabs, waiting, 'me')).toEqual({ kind: 'free', table: 2, fromQueue: true })
+    expect(scanChoice(1, 3, slots, tabs, waiting, 'me')).toEqual({ kind: 'mine' })
+    expect(scanChoice(2, 3, slots, tabs, waiting, 'guest')).toEqual({ kind: 'mine' })
+  })
+
+  it('keeps the entrance QR as before and starts over after the atendimento closed', () => {
+    expect(scanChoice(0, 3, slots, tabs, null, 'me')).toEqual({ kind: 'entrance' })
+    const closed = seated('a', 1, { hostUid: 'me', state: 'fechado' })
+    expect(scanChoice(2, 3, slots, tabs, closed, 'me')).toEqual({ kind: 'free', table: 2, fromQueue: false })
+  })
+})
+
+describe('needsApproval', () => {
+  const at = (status: TableOrder['status'], tabId = 'a') => ({ ...order('o', status, 1000), tabId })
+
+  it('holds the first order of a new atendimento until the admin approves', () => {
+    const open = seated('a', 1)
+    expect(needsApproval(open, [])).toBe(true)
+    expect(needsApproval(open, [at('enviado'), at('recusado')])).toBe(true)
+    expect(needsApproval(open, [at('preparo', 'b')])).toBe(true)
+    expect(needsApproval({ ...open, approved: true }, [at('enviado')])).toBe(false)
+  })
+
+  it('does not hold atendimentos that already had an order accepted', () => {
+    expect(needsApproval(seated('a', 1), [at('preparo')])).toBe(false)
+    expect(needsApproval(seated('a', 1), [at('pronto')])).toBe(false)
   })
 })
 

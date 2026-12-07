@@ -24,11 +24,13 @@ type TableCardProps = {
   code: string
   leftMs: number
   live: boolean
+  /** Why the phone can no longer order, when it can't. */
+  overText: string
   onOpen: () => void
 }
 
 /** Top of the menu: where the phone sits, the code to share, and how long it can still order. */
-export function TableCard({ view, code, leftMs, live, onOpen }: TableCardProps) {
+export function TableCard({ view, code, leftMs, live, overText, onOpen }: TableCardProps) {
   if (view.kind === 'none') return null
   return (
     <section className="mesa-card" aria-label="Sua mesa">
@@ -53,9 +55,7 @@ export function TableCard({ view, code, leftMs, live, onOpen }: TableCardProps) 
       {view.kind === 'closed' && <p className="mesa-card__table">Atendimento encerrado. Obrigado!</p>}
       {(view.kind === 'seated' || view.kind === 'queue') && (
         <p className={live ? 'mesa-card__time' : 'mesa-card__time is-over'} role="status">
-          {live
-            ? `Pedidos liberados por mais ${formatLeft(leftMs)}.`
-            : 'Seu acesso de 30 minutos acabou. Para pedir mais, escaneie o QR Code de novo.'}
+          {live ? `Pedidos liberados por mais ${formatLeft(leftMs)}.` : overText}
         </p>
       )}
       <button type="button" className="btn btn--ghost" onClick={onOpen}>
@@ -149,6 +149,8 @@ export function PlacedPopup({ onClose }: { onClose: () => void }) {
 type StatusProps = {
   view: TableView
   orders: TableOrder[]
+  /** The first order still waits for the admin's approval. */
+  awaiting: boolean
   myUid: string
   busy: string
   error: string
@@ -158,7 +160,7 @@ type StatusProps = {
 }
 
 /** The table's orders and the bill. Works after the 30 minutes too. */
-export function TableStatusSheet({ view, orders, myUid, busy, error, onCancel, onBill, onClose }: StatusProps) {
+export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, onCancel, onBill, onClose }: StatusProps) {
   const tab = view.kind === 'none' ? null : view.tab
   const total = tabTotal(orders)
   const open = tab !== null && tab.state !== 'fechado'
@@ -180,7 +182,7 @@ export function TableStatusSheet({ view, orders, myUid, busy, error, onCancel, o
                 <span>{formatClock(order.createdAtMs)}</span>
               </div>
               <p className="mesa-order__status" role="status">
-                {CUSTOMER_STATUS[order.status]}
+                {order.status === 'enviado' && awaiting ? 'Enviado, aguardando o atendente aprovar' : CUSTOMER_STATUS[order.status]}
                 {order.status === 'recusado' && order.reason ? ` · ${order.reason}` : ''}
               </p>
               <ul className="order-items">

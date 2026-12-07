@@ -42,17 +42,24 @@ export function saveTableCart(lines: CartLine[], now = Date.now()): void {
   }
 }
 
-/** The QR token arrives once in the address, `?t=`. It is taken out so a copied link carries no token. */
-export function takeScanToken(): string {
+export type Scan = { token: string; table: number }
+
+/**
+ * The QR arrives once in the address: `?t=` is the token, `&m=` the table
+ * (none on the entrance QR). Both are taken out so a copied link carries no token.
+ */
+export function takeScan(): Scan {
   try {
     const url = new URL(window.location.href)
-    const token = url.searchParams.get('t') ?? ''
-    if (token) {
+    const token = (url.searchParams.get('t') ?? '').trim()
+    const table = Number(url.searchParams.get('m') ?? '')
+    if (url.searchParams.has('t') || url.searchParams.has('m')) {
       url.searchParams.delete('t')
+      url.searchParams.delete('m')
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
     }
-    return token.trim()
+    return { token, table: token && Number.isInteger(table) && table > 0 && table <= 60 ? table : 0 }
   } catch {
-    return ''
+    return { token: '', table: 0 }
   }
 }
