@@ -439,23 +439,28 @@ function Panel({ user }: PanelProps) {
         <h1>Painel da mesa</h1>
         <button
           type="button"
-          className={alarm.enabled ? 'btn btn--ghost' : 'btn'}
-          onClick={() => void alarm.enable()}
-          aria-pressed={alarm.enabled}
+          className="text-btn mesa-admin__signout"
+          aria-label={`Sair (${user.email})`}
+          onClick={() => void signOut(auth)}
         >
-          {alarm.enabled ? 'Alertas ativos' : 'Ativar alertas'}
+          Sair
         </button>
-        <button type="button" className="text-btn" onClick={() => void signOut(auth)}>
-          Sair ({user.email})
-        </button>
+        <div className="mesa-admin__alerts">
+          <button
+            type="button"
+            className={alarm.enabled ? 'btn btn--ghost' : 'btn'}
+            onClick={() => void alarm.enable()}
+            aria-pressed={alarm.enabled}
+          >
+            {alarm.enabled ? 'Alertas ativos' : 'Ativar alertas'}
+          </button>
+          {!alarm.enabled && <p className="mesa-admin__alerts-hint">Liga som, vibração e tela acesa.</p>}
+        </div>
       </header>
       {alarmText && (
         <p className="mesa-admin__alarm" role="alert">
           {alarmText}
         </p>
-      )}
-      {!alarm.enabled && (
-        <p className="mesa-note">Toque em “Ativar alertas” para ouvir o som, vibrar e manter a tela acesa.</p>
       )}
       <nav className="mesa-admin__tabs" aria-label="Seções">
         {SECTIONS.map((entry) => (
