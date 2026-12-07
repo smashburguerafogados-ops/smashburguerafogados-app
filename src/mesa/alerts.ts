@@ -26,6 +26,29 @@ function beep(context: AudioContext) {
   }
 }
 
+let shared: AudioContext | null = null
+
+/** Unlocks sound on a customer's phone. Browsers only allow it during a tap. */
+export function primeChime(): void {
+  const Context = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+  if (!Context) return
+  try {
+    shared ??= new Context()
+    void shared.resume().catch(() => undefined)
+  } catch {
+    shared = null
+  }
+}
+
+/** One beep and a vibration, for the customer: "your table is ready". Silent if sound was never unlocked. */
+export function chime(): void {
+  if (shared) {
+    void shared.resume().catch(() => undefined)
+    beep(shared)
+  }
+  navigator.vibrate?.([300, 150, 300, 150, 300])
+}
+
 export type AlarmState = {
   enabled: boolean
   /** Starts sound, vibration and the screen lock. Browsers only allow it after a tap. */

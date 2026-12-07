@@ -18,6 +18,7 @@ import { db } from './firebase'
 import {
   ORDER_STATUSES,
   makeJoinCode,
+  splitLines,
   tableFree,
   type Tab,
   type TableOrder,
@@ -61,6 +62,7 @@ export function parseTab(id: string, data: Data): Tab {
     paidWith: text(data.paidWith),
     names: Array.isArray(data.names) ? data.names.filter((name): name is string => typeof name === 'string' && name !== '') : [],
     approved: data.approved === true,
+    removed: Array.isArray(data.removed) ? data.removed.filter((uid): uid is string => typeof uid === 'string') : [],
   }
 }
 
@@ -210,10 +212,14 @@ export function watchTabCode(tabId: string, onNext: (code: string) => void, onEr
 export function watchTabOrders(tabId: string, onNext: (orders: TableOrder[]) => void, onError: () => void): () => void {
   return onSnapshot(
     query(collection(db, 'tableOrders'), where('tabId', '==', tabId)),
-    (snapshot: Docs) =>
+    { includeMetadataChanges: true },
+    (snapshot) =>
       onNext(
         snapshot.docs
-          .map((entry) => parseTableOrder(entry.id, dataOf(entry)))
+          .map((entry) => {
+            const order = parseTableOrder(entry.id, dataOf(entry))
+            return order && entry.metadata.hasPendingWrites ? { ...order, pending: true } : order
+          })
           .filter((order): order is TableOrder => order !== null)
           .sort((a, b) => a.createdAtMs - b.createdAtMs),
       ),
@@ -332,48 +338,96 @@ export async function seatFromQueue(tabId: string, number: number): Promise<void
 
 export class JoinRefused extends Error {}
 
-/** Joins the atendimento at table `number` with the code its host sees. */
-export async function joinTable(uid: string, number: number, code: string): Promise<string> {
+/** Tries of the table code a phone gets in JOIN_WINDOW_MS. The rules count them too. */
+export const JOIN_TRIES = 5
+export const JOIN_WINDOW_MS = 3 * 60 * 60 * 1000
+
+/**
+ * Joins the atendimento at table `number` with the code its host sees. Each
+ * try is recorded first in joinTries/{uid}; the session then needs the same code.
+ */
+export async function joinTable(uid: string, number: number, code: string, now = Date.now()): Promise<string> {
   const slotSnap = await getDoc(doc(db, 'tables', String(number)))
   const tabId = slotSnap.exists() ? text((slotSnap.data() as Data).tabId) : ''
   if (!tabId) throw new JoinRefused(`A mesa ${number} não está ocupada.`)
+  const tabSnap = await getDoc(doc(db, 'tabs', tabId)).catch(() => null)
+  if (tabSnap?.exists() && parseTab(tabId, tabSnap.data() as Data).removed.includes(uid)) {
+    throw new JoinRefused('O atendente tirou você desta mesa. Fale com ele para voltar.')
+  }
+  const triesRef = doc(db, 'joinTries', uid)
+  const triesSnap = await getDoc(triesRef)
+  const last = triesSnap.exists() ? (triesSnap.data() as Data) : null
+  const firstAtMs = last ? millis(last.firstAt) : null
+  const fresh = !last || firstAtMs === null || now > firstAtMs + JOIN_WINDOW_MS
+  const tries = fresh ? 0 : whole(last.tries)
+  if (tries >= JOIN_TRIES) throw new JoinRefused('Muitas tentativas com o código. Chame o atendente.')
+  const clean = code.trim()
   try {
-    await updateDoc(doc(db, 'tableSessions', uid), { tabId, joinCode: code.trim() })
+    await setDoc(triesRef, fresh ? { code: clean, tries: 1, firstAt: serverTimestamp() } : { code: clean, tries: tries + 1, firstAt: last.firstAt })
   } catch {
-    throw new JoinRefused('Mesa ou código não conferem. Confira com quem pegou a mesa.')
+    throw new JoinRefused('Não foi possível conferir o código. Escaneie o QR Code de novo.')
+  }
+  try {
+    await updateDoc(doc(db, 'tableSessions', uid), { tabId, joinCode: clean })
+  } catch {
+    const left = JOIN_TRIES - tries - 1
+    throw new JoinRefused(
+      left > 0
+        ? `Mesa ou código não conferem. Confira com quem pegou a mesa. ${left === 1 ? 'Resta 1 tentativa' : `Restam ${left} tentativas`}.`
+        : 'Mesa ou código não conferem. Acabaram as tentativas: chame o atendente.',
+    )
   }
   return tabId
 }
 
-export async function placeTableOrder(
-  session: TableSession,
-  tab: Tab,
-  lines: CartLine[],
-  now = Date.now(),
-): Promise<string> {
-  const ref = doc(collection(db, 'tableOrders'))
+/** The host gives up the queue: the atendimento closes and their orders not yet accepted are cancelled. */
+export async function leaveQueue(uid: string, tab: Tab, orders: TableOrder[]): Promise<void> {
   const batch = writeBatch(db)
-  batch.set(ref, {
-    tabId: tab.id,
-    customerId: session.uid,
-    customerName: session.name,
-    items: lines.map((line) => ({
-      productId: line.productId,
-      name: line.name,
-      priceCents: line.priceCents,
-      qty: line.qty,
-      note: line.note,
-    })),
-    totalCents: cartTotal(lines),
-    status: 'enviado',
-    reason: '',
-    createdAt: serverTimestamp(),
-    createdAtMs: now,
-    updatedAt: serverTimestamp(),
-  })
-  if (!tab.ordered) batch.update(doc(db, 'tabs', tab.id), { ordered: true })
+  batch.update(doc(db, 'tabs', tab.id), { state: 'fechado', closedAt: serverTimestamp(), leftQueue: true })
+  for (const order of orders) {
+    if (order.customerId === uid && order.status === 'enviado') {
+      batch.update(doc(db, 'tableOrders', order.id), { status: 'cancelado', updatedAt: serverTimestamp() })
+    }
+  }
   await batch.commit()
-  return ref.id
+  await forgetTab(uid).catch(() => undefined)
+}
+
+export type PlacedOrders = {
+  /** Known before the server answers, so a slow send can still be matched later. */
+  ids: string[]
+  done: Promise<void>
+}
+
+/** Sends the cart, as several orders of up to 12 lines in one write when it is bigger. */
+export function placeTableOrder(session: TableSession, tab: Tab, lines: CartLine[], now = Date.now()): PlacedOrders {
+  const batch = writeBatch(db)
+  const ids: string[] = []
+  for (const chunk of splitLines(lines)) {
+    const ref = doc(collection(db, 'tableOrders'))
+    ids.push(ref.id)
+    batch.set(ref, {
+      tabId: tab.id,
+      customerId: session.uid,
+      customerName: session.name,
+      items: chunk.map((line) => ({
+        productId: line.productId,
+        name: line.name,
+        priceCents: line.priceCents,
+        qty: line.qty,
+        note: line.note,
+        extraIds: line.extraIds ?? [],
+      })),
+      totalCents: cartTotal(chunk),
+      status: 'enviado',
+      reason: '',
+      createdAt: serverTimestamp(),
+      createdAtMs: now,
+      updatedAt: serverTimestamp(),
+    })
+  }
+  if (!tab.ordered) batch.update(doc(db, 'tabs', tab.id), { ordered: true })
+  return { ids, done: batch.commit() }
 }
 
 export async function cancelTableOrder(orderId: string): Promise<void> {

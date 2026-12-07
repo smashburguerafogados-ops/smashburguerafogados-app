@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CART_TTL_MS, readTableCart, saveTableCart, takeScan } from './cart'
+import { CART_TTL_MS, checkCart, readTableCart, saveTableCart, takeScan } from './cart'
 import { millis, parseTab } from './data'
 
 vi.mock('./firebase', () => ({ db: {}, auth: {}, authReady: Promise.resolve() }))
@@ -52,5 +52,27 @@ describe('reading Firestore', () => {
     const tab = parseTab('t1', { state: 'mesa', table: 3, openedAt: { toMillis: () => 10 }, ordered: true })
     expect(tab).toMatchObject({ id: 't1', state: 'mesa', table: 3, openedAtMs: 10, ordered: true, billRequested: false, seatedAtMs: null })
     expect(parseTab('t2', { state: 'qualquer' }).state).toBe('fila')
+  })
+})
+
+describe('checkCart', () => {
+  const smash = { id: 'p1', categoryId: 'c', name: 'Smash', description: '', price: 25, image: '', available: true, extras: [{ id: 'bacon', name: 'Bacon', price: 5 }] }
+  const soda = { id: 'p2', categoryId: 'c', name: 'Refri', description: '', price: 7, image: '', available: false }
+
+  it('takes out sold-out products and keeps the rest', () => {
+    const lines = [LINE, { ...LINE, key: 'p2||', productId: 'p2', name: 'Refri', priceCents: 700, qty: 1 }]
+    const check = checkCart(lines, [smash, soda])
+    expect(check.lines.map((line) => line.productId)).toEqual(['p1'])
+    expect(check.removed).toEqual(['Refri'])
+    expect(check.changed).toEqual([])
+  })
+
+  it('updates a line whose price or add-on changed, keeping the quantity', () => {
+    const withBacon = { ...LINE, key: 'p1||bacon', name: 'Smash + Bacon', priceCents: 2900, extraIds: ['bacon'] }
+    const check = checkCart([withBacon], [smash])
+    expect(check.changed).toEqual(['Smash + Bacon'])
+    expect(check.lines[0]).toMatchObject({ priceCents: 3000, qty: 2, extraIds: ['bacon'] })
+    expect(checkCart([withBacon], [{ ...smash, extras: [] }]).lines[0]).toMatchObject({ name: 'Smash', priceCents: 2500, extraIds: [] })
+    expect(checkCart([LINE], [{ ...smash, id: 'zz' }]).removed).toEqual(['Smash'])
   })
 })

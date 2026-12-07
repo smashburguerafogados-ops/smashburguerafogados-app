@@ -14,8 +14,10 @@ import {
   clearCall,
   closeTab,
   expireTab,
+  removeFromQueue,
   saveAccessToken,
   saveOpenTables,
+  setOrdered,
   setTableOrderStatus,
   watchAccessToken,
   watchCalls,
@@ -254,12 +256,18 @@ function CloseDialog({ tab, orders, names, onClose, onDone }: CloseDialogProps) 
 
 type RefuseDialogProps = { order: TableOrder; onClose: () => void; onDone: (reason: string) => Promise<void> }
 
+/** Refuses a new order, or cancels one already accepted (in preparation or ready). Either way the customer sees why. */
 function RefuseDialog({ order, onClose, onDone }: RefuseDialogProps) {
   const [reason, setReason] = useState('')
   const [busy, setBusy] = useState(false)
+  const accepted = order.status === 'preparo' || order.status === 'pronto'
+  const verb = accepted ? 'Cancelar' : 'Recusar'
   return (
-    <Overlay label="Recusar pedido" onClose={onClose} variant="popup">
-      <h2>Recusar pedido de {order.customerName}</h2>
+    <Overlay label={`${verb} pedido`} onClose={onClose} variant="popup">
+      <h2>
+        {verb} pedido de {order.customerName}
+      </h2>
+      {accepted && <p className="muted">O pedido sai da conta da mesa.</p>}
       <label className="field">
         <span>Motivo (o cliente vê)</span>
         <textarea rows={3} maxLength={240} value={reason} onChange={(event) => setReason(event.target.value)} />
@@ -276,7 +284,7 @@ function RefuseDialog({ order, onClose, onDone }: RefuseDialogProps) {
               .finally(() => setBusy(false))
           }}
         >
-          Recusar
+          {verb}
         </button>
         <button type="button" className="btn btn--ghost" onClick={onClose}>
           Voltar
@@ -329,16 +337,20 @@ function Panel({ user }: PanelProps) {
 
   useEffect(() => {
     if (working.current) return
-    const plan = housekeeping(openTables, slots, openTabs, now)
-    if (plan.expire.length === 0 && plan.seat.length === 0) return
+    const plan = housekeeping(openTables, slots, tabs, now, orders)
+    if (plan.expire.length + plan.seat.length + plan.ordered.length + plan.orphans.length === 0) return
     working.current = true
     void (async () => {
+      for (const { tab, ordered } of plan.ordered) await setOrdered(tab.id, ordered).catch(() => undefined)
       for (const tab of plan.expire) await expireTab(tab, slots).catch(() => undefined)
       for (const { tab, table } of plan.seat) await seatFromQueue(tab.id, table).catch(() => undefined)
+      for (const order of plan.orphans) {
+        await setTableOrderStatus(order.id, 'cancelado', 'O atendimento foi encerrado.').catch(() => undefined)
+      }
     })().finally(() => {
       working.current = false
     })
-  }, [openTables, slots, openTabs, now])
+  }, [openTables, slots, tabs, orders, now])
 
   const tabMap = byId(tabs)
   const line = queue(openTabs, now)
@@ -464,6 +476,11 @@ function Panel({ user }: PanelProps) {
             </button>
           )}
           {order.status === 'pronto' && <p className="muted">Indo para a mesa.</p>}
+          {(order.status === 'preparo' || order.status === 'pronto') && (
+            <button type="button" className="btn btn--ghost" onClick={() => setRefusing(order)}>
+              Cancelar
+            </button>
+          )}
         </div>
       </li>
     )
@@ -624,12 +641,29 @@ function Panel({ user }: PanelProps) {
                 <p className="muted">Ninguém esperando.</p>
               ) : (
                 <ol className="mesa-admin__list">
-                  {line.map((tab, index) => (
-                    <li key={tab.id}>
-                      <strong>{index + 1}º</strong> {namesOf(tab, sessions, ordersOf(tab.id)) || 'Cliente'} · desde {formatClock(tab.openedAtMs)} ·{' '}
-                      {ordersOf(tab.id).length} {ordersOf(tab.id).length === 1 ? 'pedido' : 'pedidos'}
-                    </li>
-                  ))}
+                  {line.map((tab, index) => {
+                    const live = liveOrders(ordersOf(tab.id)).length
+                    const who = namesOf(tab, sessions, ordersOf(tab.id)) || 'Cliente'
+                    return (
+                      <li key={tab.id} className="mesa-admin__waiting">
+                        <span>
+                          <strong>{index + 1}º</strong> {who} · desde {formatClock(tab.openedAtMs)} · {live}{' '}
+                          {live === 1 ? 'pedido' : 'pedidos'}
+                        </span>
+                        <button
+                          type="button"
+                          className="btn btn--ghost"
+                          disabled={busy === `remove-${tab.id}`}
+                          onClick={() => {
+                            if (!window.confirm(`Remover ${who} da fila? Os pedidos ainda não aceitos são cancelados.`)) return
+                            void run(`remove-${tab.id}`, () => removeFromQueue(tab, orders), 'Não foi possível remover da fila.')
+                          }}
+                        >
+                          Remover
+                        </button>
+                      </li>
+                    )
+                  })}
                 </ol>
               )}
             </section>

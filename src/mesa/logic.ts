@@ -22,6 +22,8 @@ export type Tab = {
   names: string[]
   /** The admin approved the atendimento's first order. */
   approved: boolean
+  /** Phones the admin took out of the atendimento. They cannot join it again. */
+  removed: string[]
 }
 
 /** tables/{number}: which atendimento sits there. An empty tabId is a free table. */
@@ -59,6 +61,8 @@ export type TableOrder = {
   status: TableOrderStatus
   reason: string
   createdAtMs: number
+  /** Written on this phone and not yet confirmed by the server. */
+  pending?: boolean
 }
 
 export const ORDER_STATUSES: TableOrderStatus[] = ['enviado', 'preparo', 'pronto', 'cancelado', 'recusado']
@@ -165,14 +169,46 @@ export type Housekeeping = {
   expire: Tab[]
   /** Queue moves to free tables, after the expired ones are gone. */
   seat: Seating[]
+  /** Waiting atendimentos whose `ordered` must follow their live orders (phones only see `ordered`). */
+  ordered: Array<{ tab: Tab; ordered: boolean }>
+  /** Orders still 'enviado' on an atendimento that is already closed. */
+  orphans: TableOrder[]
 }
 
-/** What the admin panel does on its own: drop stale waiters and move the queue onto free tables. */
-export function housekeeping(openTables: number, slots: TableSlot[], tabs: Tab[], now: number): Housekeeping {
-  const expire = tabs.filter((tab) => tab.state === 'fila' && !waitingActive(tab, now))
+/**
+ * What the admin panel does on its own: keep `ordered` true only while a
+ * waiting atendimento has live orders, drop stale waiters, move the queue onto
+ * free tables and cancel orders left on closed atendimentos. An atendimento
+ * whose orders the panel does not see yet keeps its `ordered`.
+ */
+export function housekeeping(openTables: number, slots: TableSlot[], tabs: Tab[], now: number, orders: TableOrder[]): Housekeeping {
+  const alive = new Set(liveOrders(orders).map((order) => order.tabId))
+  const known = new Set(orders.map((order) => order.tabId))
+  const open = tabs.filter((tab) => tab.state !== 'fechado')
+  const synced = open.map((tab) => {
+    if (tab.state !== 'fila') return tab
+    const ordered = alive.has(tab.id) || (tab.ordered && !known.has(tab.id))
+    return ordered === tab.ordered ? tab : { ...tab, ordered }
+  })
+  const expire = synced.filter((tab) => tab.state === 'fila' && !waitingActive(tab, now))
   const gone = new Set(expire.map((tab) => tab.id))
-  const remaining = tabs.map((tab) => (gone.has(tab.id) ? { ...tab, state: 'fechado' as const } : tab))
-  return { expire, seat: seatings(openTables, slots, remaining, now) }
+  const closedTabs = tabs.filter((tab) => tab.state === 'fechado')
+  const remaining = [...closedTabs, ...synced.map((tab) => (gone.has(tab.id) ? { ...tab, state: 'fechado' as const } : tab))]
+  const ordered = synced
+    .filter((tab, index) => !gone.has(tab.id) && tab.ordered !== open[index].ordered)
+    .map((tab) => ({ tab, ordered: tab.ordered }))
+  const closed = new Set(closedTabs.map((tab) => tab.id))
+  const orphans = orders.filter((order) => order.status === 'enviado' && closed.has(order.tabId))
+  return { expire, seat: seatings(openTables, slots, remaining, now), ordered, orphans }
+}
+
+/** A cart bigger than this goes as several orders, sent together: the rules check up to 12 lines per order. */
+export const MAX_ORDER_LINES = 12
+
+export function splitLines<T>(lines: T[], size = MAX_ORDER_LINES): T[][] {
+  const chunks: T[][] = []
+  for (let start = 0; start < lines.length; start += size) chunks.push(lines.slice(start, start + size))
+  return chunks
 }
 
 /** What the table pays: accepted orders. Sent ones still wait for the kitchen; cancelled and refused do not count. */
