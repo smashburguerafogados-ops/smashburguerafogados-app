@@ -328,7 +328,7 @@ function Panel({ user }: PanelProps) {
     working.current = true
     void (async () => {
       for (const tab of plan.expire) await expireTab(tab, slots).catch(() => undefined)
-      for (const { tab, table } of plan.seat) await seatFromQueue(tab.id, table, now).catch(() => undefined)
+      for (const { tab, table } of plan.seat) await seatFromQueue(tab.id, table).catch(() => undefined)
     })().finally(() => {
       working.current = false
     })
@@ -513,7 +513,7 @@ function Panel({ user }: PanelProps) {
             {tableNumbers.map((number) => {
               const slot = slotMap.get(number)
               const tab = slot?.tabId ? tabMap.get(slot.tabId) : undefined
-              const free = tableFree(slot, tabMap, now)
+              const free = tableFree(slot, tabMap)
               const closedNow = number > openTables
               const tabOrders = tab ? ordersOf(tab.id) : []
               return (
@@ -528,7 +528,6 @@ function Panel({ user }: PanelProps) {
                         Desde {formatClock(tab.seatedAtMs)} · {tabOrders.length} {tabOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
                         {formatPrice(tabTotal(tabOrders))}
                       </span>
-                      {!tab.ordered && <span className="muted">Sem pedido: libera 30 min após sentar.</span>}
                       {tab.billRequested && <span className="mesa-admin__badge">Conta pedida</span>}
                       <button type="button" className="btn btn--ghost" onClick={() => setClosing(tab)}>
                         Encerrar atendimento

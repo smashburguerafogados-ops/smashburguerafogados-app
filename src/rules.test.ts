@@ -188,11 +188,12 @@ describe('firestore.rules', () => {
     ])
   })
 
-  it('frees a table only when its atendimento closed or never ordered in 30 minutes', () => {
+  it('frees a table only when its atendimento was closed, never by time', () => {
     const free = rules.slice(rules.indexOf('function tableFree()'), rules.indexOf('function tableClaim('))
     expect(free).toContain("data.state == 'fechado'")
-    expect(free).toContain('data.ordered == false')
-    expect(free).toContain("request.time > resource.data.seatedAt + duration.value(30, 'm')")
+    expect(free).not.toContain('ordered')
+    expect(free).not.toContain('duration')
+    expect(free).not.toContain('request.time')
     const claim = rules.slice(rules.indexOf('function tableClaim('), rules.indexOf('match /tables/'))
     expect(claim).toContain('data.number <= openTables()')
     expect(claim).toContain('tableFree()')

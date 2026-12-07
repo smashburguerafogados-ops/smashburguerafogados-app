@@ -132,7 +132,7 @@ export async function closeTab(
   await batch.commit()
 }
 
-/** Closes an atendimento that never ordered: left the queue, or a table unused for 30 minutes. */
+/** Closes a waiting atendimento that left the queue without ordering. */
 export async function expireTab(tab: Tab, slots: TableSlot[]): Promise<void> {
   const batch = writeBatch(db)
   batch.update(doc(db, 'tabs', tab.id), { state: 'fechado', closedAt: serverTimestamp(), billAck: true })
