@@ -358,11 +358,13 @@ export function MesaApp() {
     ? 'Sem internet. Confira a conexão para enviar o pedido.'
     : !shop.online
       ? `Loja fechada. ${shop.notice}`
-      : !activeTab
-        ? 'Escaneie o QR Code da mesa e pegue a mesa para pedir.'
-        : !live
-          ? overText
-          : ''
+      : !status.open
+        ? 'O pedido na mesa está fechado agora. Chame o atendente.'
+        : !activeTab
+          ? 'Escaneie o QR Code da mesa e pegue a mesa para pedir.'
+          : !live
+            ? overText
+            : ''
 
   async function send() {
     if (!session || !activeTab || blocked || busy === 'send') return
@@ -611,6 +613,11 @@ export function MesaApp() {
           </p>
         ) : null}
 
+        {status.open === false && (
+          <p className="mesa-banner mesa-banner--offline" role="status">
+            O pedido pelo celular está fechado agora. Chame o atendente para pedir.
+          </p>
+        )}
         {!online && (
           <p className="mesa-banner mesa-banner--offline" role="status">
             Sem internet. O cardápio continua aqui; para enviar pedidos, confira a conexão.

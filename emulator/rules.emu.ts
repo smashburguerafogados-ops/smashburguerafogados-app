@@ -14,6 +14,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  arrayUnion,
   getDocs,
   onSnapshot,
   query,
@@ -789,5 +790,24 @@ describe('faturamento for the table (S20, S24)', () => {
       await setDoc(doc(raw, 'faturamento', 'pedido1'), { orderId: 'pedido1', totalCents: 1000, finalizedAtMs: 1 })
     })
     await assertFails(deleteDoc(doc(db, 'faturamento', 'pedido1')))
+  })
+})
+
+describe('what the panel writes (S9, S10, S28)', () => {
+  it('lists the table codes, takes a member out and switches the table app off and on', async () => {
+    const host = await seatedHost()
+    const guest = await scan('b1', 'tab1', '1234')
+    await assertSucceeds(getDocs(collection(admin(), 'tabCodes')))
+    await assertFails(getDocs(collection(host, 'tabCodes')))
+    const db = admin()
+    const out = writeBatch(db)
+    out.update(doc(db, 'tabs', 'tab1'), { removed: arrayUnion('b1') })
+    out.delete(doc(db, 'tableSessions', 'b1'))
+    await assertSucceeds(out.commit())
+    await assertFails(setDoc(doc(guest, 'tableSessions', 'b1'), { name: 'Bob', token: TOKEN, startedAt: serverTimestamp(), tabId: 'tab1', joinCode: '1234' }))
+    await assertSucceeds(setDoc(doc(db, 'tableConfig', 'status'), { open: false }, { merge: true }))
+    await assertFails(setDoc(doc(collection(host, 'tableOrders')), order('a1', 'tab1')))
+    await assertSucceeds(setDoc(doc(db, 'tableConfig', 'status'), { open: true }, { merge: true }))
+    await assertSucceeds(setDoc(doc(collection(host, 'tableOrders')), order('a1', 'tab1')))
   })
 })
