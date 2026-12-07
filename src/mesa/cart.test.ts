@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { CART_TTL_MS, readTableCart, saveTableCart, takeScanToken } from './cart'
+import { CART_TTL_MS, readTableCart, saveTableCart, takeScan } from './cart'
 import { millis, parseTab } from './data'
 
 vi.mock('./firebase', () => ({ db: {}, auth: {}, authReady: Promise.resolve() }))
@@ -14,9 +14,21 @@ afterEach(() => {
 describe('scan token', () => {
   it('reads ?t= once and removes it from the address, so a copied link has no token', () => {
     window.history.replaceState(null, '', '/?t=abc123&x=1')
-    expect(takeScanToken()).toBe('abc123')
+    expect(takeScan()).toEqual({ token: 'abc123', table: 0 })
     expect(window.location.search).toBe('?x=1')
-    expect(takeScanToken()).toBe('')
+    expect(takeScan()).toEqual({ token: '', table: 0 })
+  })
+
+  it('reads the table of a table QR and ignores a table without token or out of range', () => {
+    window.history.replaceState(null, '', '/?t=abc123&m=7')
+    expect(takeScan()).toEqual({ token: 'abc123', table: 7 })
+    expect(window.location.search).toBe('')
+    window.history.replaceState(null, '', '/?m=7')
+    expect(takeScan()).toEqual({ token: '', table: 0 })
+    window.history.replaceState(null, '', '/?t=abc&m=99')
+    expect(takeScan()).toEqual({ token: 'abc', table: 0 })
+    window.history.replaceState(null, '', '/?t=abc&m=2.5')
+    expect(takeScan()).toEqual({ token: 'abc', table: 0 })
   })
 })
 

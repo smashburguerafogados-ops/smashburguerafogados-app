@@ -20,6 +20,8 @@ export type Tab = {
   paidWith: string
   /** Names saved when the admin closed the atendimento. Empty while open. */
   names: string[]
+  /** The admin approved the atendimento's first order. */
+  approved: boolean
 }
 
 /** tables/{number}: which atendimento sits there. An empty tabId is a free table. */
@@ -205,9 +207,54 @@ export function makeToken(bytes: Uint8Array = crypto.getRandomValues(new Uint8Ar
   return Array.from(bytes, (byte) => TOKEN_CHARS[byte % TOKEN_CHARS.length]).join('')
 }
 
-/** The address printed in the QR Code. */
-export function scanUrl(origin: string, token: string): string {
-  return `${origin.replace(/\/$/, '')}/?t=${encodeURIComponent(token)}`
+/** The address printed in a QR Code. Table 0 is the entrance one (next free table or the queue). */
+export function scanUrl(origin: string, token: string, table = 0): string {
+  const base = `${origin.replace(/\/$/, '')}/?t=${encodeURIComponent(token)}`
+  return table > 0 ? `${base}&m=${table}` : base
+}
+
+export type ScanChoice =
+  /** The phone already has an open atendimento: back to it. */
+  | { kind: 'mine' }
+  /** The entrance QR: next free table, or the queue. */
+  | { kind: 'entrance' }
+  /** The scanned table is free. `fromQueue` when the phone hosts a waiting atendimento. */
+  | { kind: 'free'; table: number; fromQueue: boolean }
+  /** Another group sits there: join with their code or call the staff, never sit alone. */
+  | { kind: 'taken'; table: number }
+  /** The table is not open now. */
+  | { kind: 'closed'; table: number }
+
+/**
+ * What a scan offers. Being at the table wins over the queue: a free table
+ * goes to whoever scanned its QR.
+ */
+export function scanChoice(
+  table: number,
+  openTables: number,
+  slots: TableSlot[],
+  tabs: Tab[],
+  mine: Tab | null,
+  uid: string,
+): ScanChoice {
+  const open = mine !== null && mine.state !== 'fechado'
+  const waitingHost = open && mine.state === 'fila' && mine.hostUid === uid
+  if (open && !waitingHost) return { kind: 'mine' }
+  if (table <= 0) return open ? { kind: 'mine' } : { kind: 'entrance' }
+  if (table > openTables) return open ? { kind: 'mine' } : { kind: 'closed', table }
+  if (tableFree(bySlot(slots).get(table), byId(tabs))) return { kind: 'free', table, fromQueue: waitingHost }
+  return open ? { kind: 'mine' } : { kind: 'taken', table }
+}
+
+/** The first order of a new atendimento waits for the admin's approval before the kitchen. */
+export function needsApproval(tab: Tab, orders: TableOrder[]): boolean {
+  if (tab.approved) return false
+  return !orders.some((order) => order.tabId === tab.id && (order.status === 'preparo' || order.status === 'pronto'))
+}
+
+/** The admin generated a new QR after this phone scanned: the old one no longer works. */
+export function qrChanged(session: Pick<TableSession, 'startedAtMs'> | null, qrChangedAtMs: number | null): boolean {
+  return Boolean(session && session.startedAtMs !== null && qrChangedAtMs !== null && qrChangedAtMs > session.startedAtMs)
 }
 
 export function formatClock(ms: number | null): string {

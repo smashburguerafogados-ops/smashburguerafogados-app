@@ -6,16 +6,19 @@ import { mapAuthError } from '../lib/errors'
 import { formatPrice } from '../lib/money'
 import { applyDocumentTheme } from '../lib/theme'
 import { auth, authReady, db } from './firebase'
-import { seatFromQueue, watchSalon, watchTables } from './data'
+import { seatFromQueue, watchSalon, watchTables, type StaffCall } from './data'
 import {
   ADMIN_WINDOW_MS,
   ackBill,
+  approveFirstOrder,
+  clearCall,
   closeTab,
   expireTab,
   saveAccessToken,
   saveOpenTables,
   setTableOrderStatus,
   watchAccessToken,
+  watchCalls,
   watchOrdersSince,
   watchSessionsSince,
   watchTabsSince,
@@ -30,10 +33,10 @@ import {
   housekeeping,
   liveOrders,
   makeToken,
+  needsApproval,
   pendingBills,
   pendingOrders,
   queue,
-  scanUrl,
   tabNames,
   tabTotal,
   tableFree,
@@ -43,6 +46,7 @@ import {
   type TableSession,
   type TableSlot,
 } from './logic'
+import { QrSheet } from './QrSheet'
 import { useNow } from './useNow'
 
 type Gate = { status: 'loading' } | { status: 'signedOut' } | { status: 'ready'; user: User }
@@ -298,7 +302,7 @@ function Panel({ user }: PanelProps) {
   const [refusing, setRefusing] = useState<TableOrder | null>(null)
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
-  const [copied, setCopied] = useState(false)
+  const [calls, setCalls] = useState<StaffCall[]>([])
   const [qrOpen, setQrOpen] = useState(false)
   const working = useRef(false)
   const [since] = useState(() => Date.now() - ADMIN_WINDOW_MS)
@@ -316,6 +320,7 @@ function Panel({ user }: PanelProps) {
       watchOrdersSince(since, setOrders, fail),
       watchSessionsSince(Date.now() - 24 * 60 * 60 * 1000, setSessions, fail),
       watchAccessToken(setToken, fail),
+      watchCalls(setCalls, fail),
     ]
     return () => stops.forEach((stop) => stop())
   }, [since])
@@ -341,21 +346,31 @@ function Panel({ user }: PanelProps) {
   const ordersOf = (tabId: string) => orders.filter((order) => order.tabId === tabId)
   const newOrders = pendingOrders(orders).filter((order) => tabMap.get(order.tabId)?.state !== 'fechado')
   const bills = pendingBills(openTabs)
+  const approvals = new Map<string, TableOrder>()
+  for (const order of newOrders) {
+    const tab = tabMap.get(order.tabId)
+    if (tab && !approvals.has(tab.id) && needsApproval(tab, orders)) approvals.set(tab.id, order)
+  }
+  const firstOrders = new Set([...approvals.values()].map((order) => order.id))
+  const regularOrders = newOrders.length - firstOrders.size
   const alarmText = [
-    newOrders.length > 0 ? `${newOrders.length} ${newOrders.length === 1 ? 'pedido novo' : 'pedidos novos'}` : '',
+    approvals.size > 0 ? `${approvals.size} ${approvals.size === 1 ? 'atendimento novo para aprovar' : 'atendimentos novos para aprovar'}` : '',
+    regularOrders > 0 ? `${regularOrders} ${regularOrders === 1 ? 'pedido novo' : 'pedidos novos'}` : '',
     bills.length > 0 ? `${bills.length} ${bills.length === 1 ? 'conta pedida' : 'contas pedidas'}` : '',
+    calls.length > 0 ? `${calls.length} ${calls.length === 1 ? 'chamado' : 'chamados'}` : '',
   ]
     .filter(Boolean)
     .join(' · ')
   const alarm = useAlarm(alarmText)
-  const kitchen = liveOrders(orders).filter((order) => tabMap.get(order.tabId)?.state !== 'fechado')
+  const kitchen = liveOrders(orders)
+    .filter((order) => tabMap.get(order.tabId)?.state !== 'fechado')
+    .sort((a, b) => Number(firstOrders.has(b.id)) - Number(firstOrders.has(a.id)))
   const history = tabs
     .filter((tab) => tab.state === 'fechado' && (tab.totalCents > 0 || ordersOf(tab.id).length > 0))
     .sort((a, b) => (b.closedAtMs ?? 0) - (a.closedAtMs ?? 0))
   const slotMap = bySlot(slots)
   const highest = Math.max(openTables, ...openTabs.filter((tab) => tab.state === 'mesa').map((tab) => tab.table), 0)
   const tableNumbers = Array.from({ length: highest }, (_, index) => index + 1)
-  const link = token ? scanUrl(window.location.origin, token) : ''
   const shownTables = draftTables ?? openTables
 
   async function run(key: string, action: () => Promise<void>, failure: string) {
@@ -381,14 +396,23 @@ function Panel({ user }: PanelProps) {
   function orderCard(order: TableOrder) {
     const tab = tabMap.get(order.tabId)
     const seated = tab?.state === 'mesa'
+    const first = firstOrders.has(order.id)
+    const held = !first && order.status === 'enviado' && tab !== undefined && approvals.has(tab.id)
     return (
-      <li key={order.id} className={`mesa-admin__order is-${order.status}`}>
+      <li key={order.id} className={`mesa-admin__order is-${order.status}${first ? ' is-approval' : ''}`}>
+        {first && (
+          <div className="mesa-admin__approve" data-testid="approval">
+            <span className="eyebrow">Novo atendimento · aprovar</span>
+            <strong>{placeOf(tab, positionOf(tab))}</strong>
+            <span className="mesa-admin__approve-name">{order.customerName}</span>
+          </div>
+        )}
         <div className="mesa-admin__order-head">
-          <strong>{placeOf(tab, positionOf(tab))}</strong>
+          {!first && <strong>{placeOf(tab, positionOf(tab))}</strong>}
           <span>
-            {order.customerName} · {formatClock(order.createdAtMs)}
+            {first ? 'Primeiro pedido' : order.customerName} · {formatClock(order.createdAtMs)}
           </span>
-          <span className="mesa-admin__badge">{ADMIN_STATUS[order.status]}</span>
+          <span className="mesa-admin__badge">{first ? 'Aprovar' : ADMIN_STATUS[order.status]}</span>
         </div>
         <ul className="order-items">
           {order.items.map((item, index) => (
@@ -405,14 +429,25 @@ function Panel({ user }: PanelProps) {
         <div className="actions">
           {order.status === 'enviado' && (
             <>
-              <button
-                type="button"
-                className="btn"
-                disabled={!seated || busy === order.id}
-                onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'preparo'), 'Não foi possível aceitar.')}
-              >
-                {seated ? 'Aceitar' : 'Aguardando mesa'}
-              </button>
+              {first ? (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!seated || busy === order.id}
+                  onClick={() => void run(order.id, () => approveFirstOrder(order.tabId, order.id), 'Não foi possível aprovar.')}
+                >
+                  {seated ? 'Aprovar' : 'Aguardando mesa'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={!seated || held || busy === order.id}
+                  onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'preparo'), 'Não foi possível aceitar.')}
+                >
+                  {held ? 'Aprove o primeiro pedido' : seated ? 'Aceitar' : 'Aguardando mesa'}
+                </button>
+              )}
               <button type="button" className="btn btn--ghost" onClick={() => setRefusing(order)}>
                 Recusar
               </button>
@@ -436,7 +471,7 @@ function Panel({ user }: PanelProps) {
 
   return (
     <main className="mesa-admin">
-      <header className="mesa-admin__bar">
+      <header className="mesa-admin__bar no-print">
         <h1>Painel da mesa</h1>
         <button
           type="button"
@@ -459,10 +494,7 @@ function Panel({ user }: PanelProps) {
             type="button"
             className="btn btn--ghost"
             aria-haspopup="dialog"
-            onClick={() => {
-              setCopied(false)
-              setQrOpen(true)
-            }}
+            onClick={() => setQrOpen(true)}
           >
             QR do salão
           </button>
@@ -470,220 +502,203 @@ function Panel({ user }: PanelProps) {
         </div>
       </header>
       {alarmText && (
-        <p className="mesa-admin__alarm" role="alert">
+        <p className="mesa-admin__alarm no-print" role="alert">
           {alarmText}
         </p>
       )}
-      <nav className="mesa-admin__tabs" aria-label="Seções">
-        {SECTIONS.map((entry) => (
-          <button
-            key={entry.id}
-            type="button"
-            className={section === entry.id ? 'is-active' : ''}
-            aria-current={section === entry.id ? 'page' : undefined}
-            onClick={() => setSection(entry.id)}
-          >
-            {entry.label}
-            {counts(entry.id) > 0 && <span className="mesa-admin__count">{counts(entry.id)}</span>}
-          </button>
-        ))}
-      </nav>
-      {error && (
-        <p className="alert" role="alert">
-          {error}
-        </p>
-      )}
-
-      {section === 'mesas' && (
-        <section aria-label="Mesas" className="mesa-admin__section">
-          <div className="mesa-admin__row">
-            <span>Mesas abertas</span>
-            <div className="mesa-admin__stepper">
-              <button type="button" className="btn btn--ghost" aria-label="Menos uma mesa" onClick={() => setDraftTables(Math.max(0, shownTables - 1))}>
-                −
-              </button>
-              <strong data-testid="open-tables">{shownTables}</strong>
-              <button type="button" className="btn btn--ghost" aria-label="Mais uma mesa" onClick={() => setDraftTables(Math.min(60, shownTables + 1))}>
-                +
-              </button>
-            </div>
-            <button
-              type="button"
-              className="btn"
-              disabled={draftTables === null || draftTables === openTables || busy === 'tables'}
-              onClick={() =>
-                void run('tables', async () => {
-                  await saveOpenTables(shownTables)
-                  setDraftTables(null)
-                }, 'Não foi possível salvar as mesas.')
-              }
-            >
-              Salvar
-            </button>
-          </div>
-          <ul className="mesa-admin__grid">
-            {tableNumbers.map((number) => {
-              const slot = slotMap.get(number)
-              const tab = slot?.tabId ? tabMap.get(slot.tabId) : undefined
-              const free = tableFree(slot, tabMap)
-              const closedNow = number > openTables
-              const tabOrders = tab ? ordersOf(tab.id) : []
-              return (
-                <li key={number} className={free ? 'mesa-admin__table is-free' : 'mesa-admin__table'}>
-                  <strong>Mesa {number}</strong>
-                  {free || !tab ? (
-                    <span className="muted">{closedNow ? 'Fechada' : 'Livre'}</span>
-                  ) : (
-                    <>
-                      <span>{namesOf(tab, sessions, ordersOf(tab.id)) || 'Ocupada'}</span>
-                      <span className="muted">
-                        Desde {formatClock(tab.seatedAtMs)} · {tabOrders.length} {tabOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
-                        {formatPrice(tabTotal(tabOrders))}
-                      </span>
-                      {tab.billRequested && <span className="mesa-admin__badge">Conta pedida</span>}
-                      <button type="button" className="btn btn--ghost" onClick={() => setClosing(tab)}>
-                        Encerrar atendimento
-                      </button>
-                    </>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        </section>
-      )}
-
-      {section === 'fila' && (
-        <section aria-label="Fila de espera" className="mesa-admin__section">
-          <p className="muted">A fila anda sozinha, por ordem de chegada, quando uma mesa libera.</p>
-          {line.length === 0 ? (
-            <p className="muted">Ninguém esperando.</p>
-          ) : (
-            <ol className="mesa-admin__list">
-              {line.map((tab, index) => (
-                <li key={tab.id}>
-                  <strong>{index + 1}º</strong> {namesOf(tab, sessions, ordersOf(tab.id)) || 'Cliente'} · desde {formatClock(tab.openedAtMs)} ·{' '}
-                  {ordersOf(tab.id).length} {ordersOf(tab.id).length === 1 ? 'pedido' : 'pedidos'}
-                </li>
-              ))}
-            </ol>
-          )}
-        </section>
-      )}
-
-      {section === 'pedidos' && (
-        <section aria-label="Pedidos" className="mesa-admin__section">
-          {kitchen.length === 0 ? <p className="muted">Nenhum pedido em aberto.</p> : <ul className="mesa-admin__orders">{kitchen.map(orderCard)}</ul>}
-        </section>
-      )}
-
-      {section === 'contas' && (
-        <section aria-label="Contas" className="mesa-admin__section">
-          {openTabs.filter((tab) => tab.billRequested).length === 0 ? (
-            <p className="muted">Nenhuma conta pedida.</p>
-          ) : (
-            <ul className="mesa-admin__orders">
-              {openTabs
-                .filter((tab) => tab.billRequested)
-                .sort((a, b) => (a.billRequestedAtMs ?? 0) - (b.billRequestedAtMs ?? 0))
-                .map((tab) => (
-                  <li key={tab.id} className={tab.billAck ? 'mesa-admin__order' : 'mesa-admin__order is-bill'}>
-                    <div className="mesa-admin__order-head">
-                      <strong>{placeOf(tab, positionOf(tab))}</strong>
-                      <span>
-                        {namesOf(tab, sessions, ordersOf(tab.id))} · pediu às {formatClock(tab.billRequestedAtMs)}
-                      </span>
-                    </div>
-                    <p className="mesa-admin__total">Total {formatPrice(tabTotal(ordersOf(tab.id)))}</p>
-                    <div className="actions">
-                      <button type="button" className="btn" onClick={() => setClosing(tab)}>
-                        Encerrar atendimento
-                      </button>
-                      {!tab.billAck && (
-                        <button
-                          type="button"
-                          className="btn btn--ghost"
-                          disabled={busy === tab.id}
-                          onClick={() => void run(tab.id, () => ackBill(tab.id), 'Não foi possível silenciar.')}
-                        >
-                          Estou levando a conta
-                        </button>
-                      )}
-                    </div>
-                  </li>
-                ))}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {section === 'historico' && (
-        <section aria-label="Histórico" className="mesa-admin__section">
-          {history.length === 0 ? (
-            <p className="muted">Nenhum atendimento encerrado nos últimos 30 dias.</p>
-          ) : (
-            <ul className="mesa-admin__list">
-              {history.map((tab) => (
-                <li key={tab.id}>
-                  <strong>{placeOf(tab, 0)}</strong> · {formatDayClock(tab.closedAtMs)} · {formatPrice(tab.totalCents)}
-                  {tab.paidWith ? ` · ${PAYMENT_LABEL[tab.paidWith] ?? tab.paidWith}` : ''}
-                  {namesOf(tab, sessions, ordersOf(tab.id)) ? ` · ${namesOf(tab, sessions, ordersOf(tab.id))}` : ''}
-                </li>
-              ))}
-            </ul>
-          )}
-        </section>
-      )}
-
-      {qrOpen && (
-        <Overlay label="QR Code do salão" onClose={() => setQrOpen(false)} variant="popup" panelClass="qr">
-          <div className="mesa-admin__qr">
-            <p className="eyebrow">Salão</p>
-            <h2>QR Code do salão</h2>
-            {link ? (
-              <>
-                <p className="muted">Gere o QR Code com este endereço e imprima. Quem escaneia ganha 30 minutos para pedir.</p>
-                <p className="mesa-admin__link" data-testid="scan-link">
-                  {link}
-                </p>
-                <div className="actions">
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(link).then(() => setCopied(true))
-                    }}
-                  >
-                    {copied ? 'Copiado' : 'Copiar endereço'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    disabled={busy === 'token'}
-                    onClick={() => {
-                      if (!window.confirm('Gerar um novo QR Code? O QR impresso para de funcionar e quem está no salão precisa escanear o novo.')) return
-                      void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')
-                    }}
-                  >
-                    Gerar novo QR Code
-                  </button>
-                </div>
-              </>
-            ) : (
+      {calls.length > 0 && (
+        <ul className="mesa-admin__calls no-print" aria-label="Chamados">
+          {calls.map((call) => (
+            <li key={call.uid} data-testid="staff-call">
+              <span>
+                <strong>{call.table > 0 ? `Mesa ${call.table}` : 'Entrada'}</strong> · {call.name}{' '}
+                {call.reason === 'ocupada' ? 'escaneou uma mesa ocupada e chamou o atendente' : 'chamou o atendente'} ·{' '}
+                {formatClock(call.createdAtMs)}
+              </span>
               <button
                 type="button"
-                className="btn"
-                disabled={busy === 'token'}
-                onClick={() => void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')}
+                className="btn btn--ghost"
+                disabled={busy === `call-${call.uid}`}
+                onClick={() => void run(`call-${call.uid}`, () => clearCall(call.uid), 'Não foi possível encerrar o chamado.')}
               >
-                Gerar QR Code
+                Atendido
               </button>
-            )}
-            <button type="button" className="btn btn--ghost" onClick={() => setQrOpen(false)}>
-              Fechar
-            </button>
-          </div>
-        </Overlay>
+            </li>
+          ))}
+        </ul>
+      )}
+      {qrOpen ? (
+        <QrSheet
+          token={token}
+          openTables={openTables}
+          origin={window.location.origin}
+          busy={busy === 'token'}
+          onNewToken={() => void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')}
+          onClose={() => setQrOpen(false)}
+        />
+      ) : (
+        <>
+          <nav className="mesa-admin__tabs" aria-label="Seções">
+            {SECTIONS.map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                className={section === entry.id ? 'is-active' : ''}
+                aria-current={section === entry.id ? 'page' : undefined}
+                onClick={() => setSection(entry.id)}
+              >
+                {entry.label}
+                {counts(entry.id) > 0 && <span className="mesa-admin__count">{counts(entry.id)}</span>}
+              </button>
+            ))}
+          </nav>
+          {error && (
+            <p className="alert" role="alert">
+              {error}
+            </p>
+          )}
+
+          {section === 'mesas' && (
+            <section aria-label="Mesas" className="mesa-admin__section">
+              <div className="mesa-admin__row">
+                <span>Mesas abertas</span>
+                <div className="mesa-admin__stepper">
+                  <button type="button" className="btn btn--ghost" aria-label="Menos uma mesa" onClick={() => setDraftTables(Math.max(0, shownTables - 1))}>
+                    −
+                  </button>
+                  <strong data-testid="open-tables">{shownTables}</strong>
+                  <button type="button" className="btn btn--ghost" aria-label="Mais uma mesa" onClick={() => setDraftTables(Math.min(60, shownTables + 1))}>
+                    +
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={draftTables === null || draftTables === openTables || busy === 'tables'}
+                  onClick={() =>
+                    void run('tables', async () => {
+                      await saveOpenTables(shownTables)
+                      setDraftTables(null)
+                    }, 'Não foi possível salvar as mesas.')
+                  }
+                >
+                  Salvar
+                </button>
+              </div>
+              <ul className="mesa-admin__grid">
+                {tableNumbers.map((number) => {
+                  const slot = slotMap.get(number)
+                  const tab = slot?.tabId ? tabMap.get(slot.tabId) : undefined
+                  const free = tableFree(slot, tabMap)
+                  const closedNow = number > openTables
+                  const tabOrders = tab ? ordersOf(tab.id) : []
+                  return (
+                    <li key={number} className={free ? 'mesa-admin__table is-free' : 'mesa-admin__table'}>
+                      <strong>Mesa {number}</strong>
+                      {free || !tab ? (
+                        <span className="muted">{closedNow ? 'Fechada' : 'Livre'}</span>
+                      ) : (
+                        <>
+                          <span>{namesOf(tab, sessions, ordersOf(tab.id)) || 'Ocupada'}</span>
+                          <span className="muted">
+                            Desde {formatClock(tab.seatedAtMs)} · {tabOrders.length} {tabOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
+                            {formatPrice(tabTotal(tabOrders))}
+                          </span>
+                          {tab.billRequested && <span className="mesa-admin__badge">Conta pedida</span>}
+                          <button type="button" className="btn btn--ghost" onClick={() => setClosing(tab)}>
+                            Encerrar atendimento
+                          </button>
+                        </>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+          )}
+
+          {section === 'fila' && (
+            <section aria-label="Fila de espera" className="mesa-admin__section">
+              <p className="muted">A fila anda sozinha, por ordem de chegada, quando uma mesa libera.</p>
+              {line.length === 0 ? (
+                <p className="muted">Ninguém esperando.</p>
+              ) : (
+                <ol className="mesa-admin__list">
+                  {line.map((tab, index) => (
+                    <li key={tab.id}>
+                      <strong>{index + 1}º</strong> {namesOf(tab, sessions, ordersOf(tab.id)) || 'Cliente'} · desde {formatClock(tab.openedAtMs)} ·{' '}
+                      {ordersOf(tab.id).length} {ordersOf(tab.id).length === 1 ? 'pedido' : 'pedidos'}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          )}
+
+          {section === 'pedidos' && (
+            <section aria-label="Pedidos" className="mesa-admin__section">
+              {kitchen.length === 0 ? <p className="muted">Nenhum pedido em aberto.</p> : <ul className="mesa-admin__orders">{kitchen.map(orderCard)}</ul>}
+            </section>
+          )}
+
+          {section === 'contas' && (
+            <section aria-label="Contas" className="mesa-admin__section">
+              {openTabs.filter((tab) => tab.billRequested).length === 0 ? (
+                <p className="muted">Nenhuma conta pedida.</p>
+              ) : (
+                <ul className="mesa-admin__orders">
+                  {openTabs
+                    .filter((tab) => tab.billRequested)
+                    .sort((a, b) => (a.billRequestedAtMs ?? 0) - (b.billRequestedAtMs ?? 0))
+                    .map((tab) => (
+                      <li key={tab.id} className={tab.billAck ? 'mesa-admin__order' : 'mesa-admin__order is-bill'}>
+                        <div className="mesa-admin__order-head">
+                          <strong>{placeOf(tab, positionOf(tab))}</strong>
+                          <span>
+                            {namesOf(tab, sessions, ordersOf(tab.id))} · pediu às {formatClock(tab.billRequestedAtMs)}
+                          </span>
+                        </div>
+                        <p className="mesa-admin__total">Total {formatPrice(tabTotal(ordersOf(tab.id)))}</p>
+                        <div className="actions">
+                          <button type="button" className="btn" onClick={() => setClosing(tab)}>
+                            Encerrar atendimento
+                          </button>
+                          {!tab.billAck && (
+                            <button
+                              type="button"
+                              className="btn btn--ghost"
+                              disabled={busy === tab.id}
+                              onClick={() => void run(tab.id, () => ackBill(tab.id), 'Não foi possível silenciar.')}
+                            >
+                              Estou levando a conta
+                            </button>
+                          )}
+                        </div>
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </section>
+          )}
+
+          {section === 'historico' && (
+            <section aria-label="Histórico" className="mesa-admin__section">
+              {history.length === 0 ? (
+                <p className="muted">Nenhum atendimento encerrado nos últimos 30 dias.</p>
+              ) : (
+                <ul className="mesa-admin__list">
+                  {history.map((tab) => (
+                    <li key={tab.id}>
+                      <strong>{placeOf(tab, 0)}</strong> · {formatDayClock(tab.closedAtMs)} · {formatPrice(tab.totalCents)}
+                      {tab.paidWith ? ` · ${PAYMENT_LABEL[tab.paidWith] ?? tab.paidWith}` : ''}
+                      {namesOf(tab, sessions, ordersOf(tab.id)) ? ` · ${namesOf(tab, sessions, ordersOf(tab.id))}` : ''}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </section>
+          )}
+        </>
       )}
       {closing && (
         <CloseDialog

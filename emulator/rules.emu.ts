@@ -602,6 +602,44 @@ describe('table switch (S28) and QR change (S31)', () => {
   })
 })
 
+describe('QR per table and approval (S1, S12, S31)', () => {
+  it('lets the admin approve an atendimento and send its first order to the kitchen in one write', async () => {
+    const db = await seatedHost()
+    const ref = doc(collection(db, 'tableOrders'))
+    await assertSucceeds(setDoc(ref, order('a1', 'tab1')))
+    const batch = writeBatch(db)
+    batch.update(doc(db, 'tabs', 'tab1'), { approved: true })
+    batch.update(ref, { status: 'preparo', reason: '', updatedAt: serverTimestamp() })
+    await assertFails(batch.commit())
+    const staff = admin()
+    const approve = writeBatch(staff)
+    approve.update(doc(staff, 'tabs', 'tab1'), { approved: true })
+    approve.update(doc(staff, 'tableOrders', ref.id), { status: 'preparo', reason: '', updatedAt: serverTimestamp() })
+    await assertSucceeds(approve.commit())
+  })
+
+  it('rotates the token and records when, so phones can say the QR changed', async () => {
+    const staff = admin()
+    const batch = writeBatch(staff)
+    batch.set(doc(staff, 'tableConfig', 'access'), { token: 'novo-token-com-24-letras' })
+    batch.set(doc(staff, 'tableConfig', 'status'), { qrChangedAt: serverTimestamp() }, { merge: true })
+    await assertSucceeds(batch.commit())
+    const phone = anon('a1')
+    await assertSucceeds(getDoc(doc(phone, 'tableConfig', 'status')))
+    await assertFails(
+      setDoc(doc(phone, 'tableSessions', 'a1'), { name: 'Ana', token: TOKEN, startedAt: serverTimestamp(), tabId: '', joinCode: '' }),
+    )
+  })
+
+  it('lets someone at an occupied table call the staff, and the admin clear it', async () => {
+    await seatedHost()
+    const db = await scan('s1')
+    await assertSucceeds(setDoc(doc(db, 'tableCalls', 's1'), { table: 1, name: 'Ana', reason: 'ocupada', createdAt: serverTimestamp() }))
+    await assertSucceeds(getDocs(collection(admin(), 'tableCalls')))
+    await assertSucceeds(deleteDoc(doc(admin(), 'tableCalls', 's1')))
+  })
+})
+
 describe('order totals and prices (S30)', () => {
   it('keeps the current limits until the admin saves the price list', async () => {
     const db = await seatedHost()

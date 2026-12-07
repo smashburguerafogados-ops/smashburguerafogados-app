@@ -87,7 +87,100 @@ export function ChoiceStep({ name, hasFreeTable, busy, error, onTake, onJoin, on
   )
 }
 
+type FreeTableStepProps = {
+  name: string
+  table: number
+  fromQueue: boolean
+  busy: boolean
+  error: string
+  onTake: () => void
+  onJoin: () => void
+  onBrowse: () => void
+}
+
+/** The QR of a free table: it goes to whoever scanned it, ahead of the queue. */
+export function FreeTableStep({ name, table, fromQueue, busy, error, onTake, onJoin, onBrowse }: FreeTableStepProps) {
+  return (
+    <section className="mesa-step" aria-labelledby="mesa-free-title">
+      <p className="eyebrow">Olá, {name}</p>
+      <h1 id="mesa-free-title">A Mesa {table} está livre</h1>
+      <p className="muted">
+        {fromQueue
+          ? 'Vocês estavam na fila. Sentem aqui e os pedidos de vocês vêm junto.'
+          : 'Pegue a mesa para fazer pedidos. Quem chegar com você entra com o código da mesa.'}
+      </p>
+      {error && (
+        <p className="alert" role="alert">
+          {error}
+        </p>
+      )}
+      <button type="button" className="btn" disabled={busy} onClick={onTake}>
+        {busy ? 'Aguarde...' : fromQueue ? `Sentar na Mesa ${table}` : `Pegar a Mesa ${table}`}
+      </button>
+      {!fromQueue && (
+        <button type="button" className="btn btn--ghost" disabled={busy} onClick={onJoin}>
+          Entrar na mesa de alguém
+        </button>
+      )}
+      <button type="button" className="text-btn" onClick={onBrowse}>
+        Agora não, só ver o cardápio
+      </button>
+    </section>
+  )
+}
+
+type TakenTableStepProps = {
+  name: string
+  table: number
+  closed: boolean
+  called: boolean
+  busy: boolean
+  error: string
+  onJoin: () => void
+  onCall: () => void
+  onBrowse: () => void
+}
+
+/** The QR of a table someone else holds (or one not open now): join with their code or call the staff. */
+export function TakenTableStep({ name, table, closed, called, busy, error, onJoin, onCall, onBrowse }: TakenTableStepProps) {
+  return (
+    <section className="mesa-step" aria-labelledby="mesa-taken-title">
+      <p className="eyebrow">Olá, {name}</p>
+      <h1 id="mesa-taken-title">{closed ? `A Mesa ${table} não está aberta agora` : `A Mesa ${table} está ocupada`}</h1>
+      <p className="muted">
+        {closed
+          ? 'Chame o atendente para indicar uma mesa.'
+          : 'Se você está com quem pegou a mesa, peça o código de 4 dígitos e entre na conta deles. Se não, chame o atendente.'}
+      </p>
+      {called && (
+        <p className="mesa-note" role="status">
+          Atendente chamado. Já vamos até você.
+        </p>
+      )}
+      {error && (
+        <p className="alert" role="alert">
+          {error}
+        </p>
+      )}
+      {!closed && (
+        <button type="button" className="btn" disabled={busy} onClick={onJoin}>
+          Entrar com o código da mesa
+        </button>
+      )}
+      {!called && (
+        <button type="button" className={closed ? 'btn' : 'btn btn--ghost'} disabled={busy} onClick={onCall}>
+          {busy ? 'Chamando...' : 'Chamar o atendente'}
+        </button>
+      )}
+      <button type="button" className="text-btn" onClick={onBrowse}>
+        Só ver o cardápio
+      </button>
+    </section>
+  )
+}
+
 type JoinStepProps = {
+  table?: number
   busy: boolean
   error: string
   onSubmit: (table: number, code: string) => void
@@ -95,8 +188,8 @@ type JoinStepProps = {
 }
 
 /** Others at the table type its number and the code the host sees. */
-export function JoinStep({ busy, error, onSubmit, onBack }: JoinStepProps) {
-  const [table, setTable] = useState('')
+export function JoinStep({ table: scanned, busy, error, onSubmit, onBack }: JoinStepProps) {
+  const [table, setTable] = useState(scanned ? String(scanned) : '')
   const [code, setCode] = useState('')
   const number = Number(table)
   const ready = Number.isInteger(number) && number > 0 && /^\d{4}$/.test(code)
@@ -140,12 +233,14 @@ export function JoinStep({ busy, error, onSubmit, onBack }: JoinStepProps) {
 }
 
 /** Opened without a fresh scan and without an atendimento: menu only. */
-export function ScanNotice({ expired }: { expired: boolean }) {
+export function ScanNotice({ expired, changed }: { expired: boolean; changed: boolean }) {
   return (
     <p className="mesa-banner" role="status">
-      {expired
-        ? 'Seu acesso de 30 minutos acabou. Para fazer novos pedidos, escaneie de novo o QR Code do salão.'
-        : 'Para fazer pedidos, escaneie o QR Code do salão.'}
+      {changed
+        ? 'O QR Code foi trocado. Escaneie o QR Code novo da mesa para fazer pedidos.'
+        : expired
+          ? 'Seu acesso de 30 minutos acabou. Para fazer novos pedidos, escaneie de novo o QR Code da mesa.'
+          : 'Para fazer pedidos, escaneie o QR Code da mesa.'}
     </p>
   )
 }

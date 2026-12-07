@@ -1,6 +1,7 @@
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   onSnapshot,
@@ -12,7 +13,7 @@ import {
   writeBatch,
 } from 'firebase/firestore'
 import { db } from './firebase'
-import { parseSession, parseTab, parseTableOrder } from './data'
+import { parseCall, parseSession, parseTab, parseTableOrder, type StaffCall } from './data'
 import type { Tab, TableOrder, TableOrderStatus, TableSession, TableSlot } from './logic'
 
 type Data = Record<string, unknown>
@@ -77,8 +78,37 @@ export async function saveOpenTables(openTables: number): Promise<void> {
   await setDoc(doc(db, 'tableConfig', 'salon'), { openTables: Math.max(0, Math.min(60, Math.round(openTables))) })
 }
 
+/** A new token ends every table session; tableConfig/status tells the phones the QR changed. */
 export async function saveAccessToken(token: string): Promise<void> {
-  await setDoc(doc(db, 'tableConfig', 'access'), { token })
+  const batch = writeBatch(db)
+  batch.set(doc(db, 'tableConfig', 'access'), { token })
+  batch.set(doc(db, 'tableConfig', 'status'), { qrChangedAt: serverTimestamp() }, { merge: true })
+  await batch.commit()
+}
+
+export function watchCalls(onNext: (calls: StaffCall[]) => void, onError: () => void): () => void {
+  return onSnapshot(
+    collection(db, 'tableCalls'),
+    (snapshot: Docs) =>
+      onNext(
+        snapshot.docs
+          .map((entry) => parseCall(entry.id, (entry.data(ESTIMATE) ?? {}) as Data))
+          .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0)),
+      ),
+    () => onError(),
+  )
+}
+
+export async function clearCall(uid: string): Promise<void> {
+  await deleteDoc(doc(db, 'tableCalls', uid))
+}
+
+/** Approves a new atendimento: its first order goes to the kitchen. */
+export async function approveFirstOrder(tabId: string, orderId: string): Promise<void> {
+  const batch = writeBatch(db)
+  batch.update(doc(db, 'tabs', tabId), { approved: true })
+  batch.update(doc(db, 'tableOrders', orderId), { status: 'preparo', reason: '', updatedAt: serverTimestamp() })
+  await batch.commit()
 }
 
 export async function setTableOrderStatus(id: string, status: TableOrderStatus, reason = ''): Promise<void> {
