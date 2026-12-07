@@ -119,7 +119,7 @@
 
 /* Text buttons get a full touch target. */
 .mesa-step .text-btn,
-.mesa-order .text-btn,
+.mesa-round .text-btn,
 .mesa-admin .text-btn {
   display: inline-flex;
   align-items: center;
@@ -131,42 +131,78 @@
   min-width: 44px;
 }
 
-.mesa-orders {
-  display: grid;
-  gap: 12px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
+/* One card per name: the stage colors the card, the rounds sit inside it. */
+.mesa-people { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
 
-.mesa-order {
+.mesa-person {
+  --stage: #e3b15a;
   display: grid;
-  gap: 6px;
-  padding: 12px;
+  gap: 10px;
+  padding: 12px 12px 12px 14px;
   border: 1px solid var(--edge);
-  background: var(--surface-raised);
+  border-left: 6px solid var(--stage);
+  background: color-mix(in srgb, var(--stage) 9%, var(--surface-raised));
+}
+.mesa-person[data-stage='enviado'] { --stage: #e3b15a; }
+.mesa-person[data-stage='preparo'] { --stage: #4ba3ff; }
+.mesa-person[data-stage='pronto'] { --stage: #3ecf6e; }
+.mesa-person[data-stage='recusado'] { --stage: #e5484d; }
+.mesa-person[data-stage='cancelado'] { --stage: #8b8b92; }
+
+.mesa-person__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.mesa-person__head strong { font-size: 1.15rem; }
+.mesa-person__total { font-weight: 800; }
+.mesa-person__total small { display: block; color: var(--muted); font-weight: 600; text-align: right; }
+
+.mesa-person__status {
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--stage);
+  color: #0d0d0f;
+  font-weight: 800;
 }
 
-.mesa-order__head {
+.mesa-stage { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; }
+.mesa-stage li {
+  display: grid;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: center;
+}
+.mesa-stage li::before { content: ''; height: 6px; background: rgba(255, 255, 255, 0.14); }
+.mesa-stage li.is-done::before,
+.mesa-stage li.is-current::before { background: var(--stage); }
+.mesa-stage li.is-current { color: var(--stage); }
+
+.mesa-round { display: grid; gap: 6px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.mesa-round__head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 0; color: var(--muted); font-size: 0.9rem; }
+.mesa-round.is-cancelado, .mesa-round.is-recusado { opacity: 0.6; }
+
+.mesa-chip { padding: 2px 8px; border: 1px solid currentColor; font-size: 0.78rem; font-weight: 800; white-space: nowrap; }
+.mesa-chip.is-enviado { color: #e3b15a; }
+.mesa-chip.is-preparo { color: #4ba3ff; }
+.mesa-chip.is-pronto { color: #3ecf6e; }
+.mesa-chip.is-recusado { color: #e5484d; }
+.mesa-chip.is-cancelado { color: #8b8b92; }
+
+.mesa-tabtotal {
+  position: sticky;
+  top: 0;
   display: flex;
+  align-items: baseline;
   justify-content: space-between;
   gap: 8px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--gold);
+  background: var(--bg-deep);
+  font-weight: 800;
 }
-
-.mesa-order__status {
-  margin: 0;
-  color: var(--gold);
-  font-weight: 700;
-}
-
-.mesa-order.is-pronto .mesa-order__status {
-  color: var(--ok);
-}
-
-.mesa-order.is-cancelado,
-.mesa-order.is-recusado {
-  opacity: 0.6;
-}
+.mesa-tabtotal strong { font-size: 1.25rem; }
+.mesa-tabtotal > span:last-child { text-align: right; }
+.mesa-tabtotal small { display: block; color: var(--muted); font-weight: 600; }
 
 /* Admin panel: no festival theme, plain and dense. */
 

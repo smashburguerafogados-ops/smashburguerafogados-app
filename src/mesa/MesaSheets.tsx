@@ -5,9 +5,12 @@ import { cartTotal, type CartLine } from '../lib/menu'
 import { formatPrice } from '../lib/money'
 import {
   CUSTOMER_STATUS,
+  cardStatusText,
   formatClock,
   formatLeft,
+  groupByPerson,
   liveOrders,
+  pendingOrders,
   tabTotal,
   type Tab,
   type TableOrder,
@@ -164,6 +167,17 @@ export function PlacedPopup({ onClose }: { onClose: () => void }) {
   )
 }
 
+const STEPS: Array<[TableOrder['status'], string]> = [
+  ['enviado', 'Enviado'],
+  ['preparo', 'Em preparo'],
+  ['pronto', 'Pronto'],
+]
+
+function itemCount(order: TableOrder): string {
+  const qty = order.items.reduce((sum, item) => sum + item.qty, 0)
+  return `${qty} ${qty === 1 ? 'item' : 'itens'}`
+}
+
 type StatusProps = {
   view: TableView
   orders: TableOrder[]
@@ -182,6 +196,8 @@ type StatusProps = {
 export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, onCancel, onBill, onLeave, onClose }: StatusProps) {
   const tab = view.kind === 'none' ? null : view.tab
   const total = tabTotal(orders)
+  const waiting = pendingOrders(orders).reduce((sum, order) => sum + order.totalCents, 0)
+  const people = groupByPerson(tab ?? undefined, orders)
   const open = tab !== null && tab.state !== 'fechado'
   const canBill = open && liveOrders(orders).length > 0
   return (
@@ -193,51 +209,76 @@ export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, o
       {orders.length === 0 ? (
         <p className="muted">Nenhum pedido ainda.</p>
       ) : (
-        <ul className="mesa-orders">
-          {orders.map((order) => (
-            <li key={order.id} className={`mesa-order is-${order.status}`}>
-              <div className="mesa-order__head">
-                <strong>{order.customerName}</strong>
-                <span>{formatClock(order.createdAtMs)}</span>
-              </div>
-              <p className="mesa-order__status" role="status">
-                {order.pending
-                  ? 'Enviando…'
-                  : order.status === 'enviado' && awaiting
-                    ? 'Enviado, aguardando o atendente aprovar'
-                    : CUSTOMER_STATUS[order.status]}
-                {(order.status === 'recusado' || order.status === 'cancelado') && order.reason ? ` · ${order.reason}` : ''}
-              </p>
-              <ul className="order-items">
-                {order.items.map((item, index) => (
-                  <li key={`${item.productId}-${index}`}>
-                    <span>
-                      {item.qty}× {item.name}
-                      {item.note && <em> · Obs.: {item.note}</em>}
-                    </span>
-                    <span>{formatPrice(item.priceCents * item.qty)}</span>
-                  </li>
+        <>
+          <p className="mesa-tabtotal">
+            <span>Total da mesa</span>
+            <span>
+              <strong data-testid="mesa-tab-total">{formatPrice(total)}</strong>
+              {waiting > 0 && <small>+ {formatPrice(waiting)} aguardando aceite</small>}
+            </span>
+          </p>
+          <ul className="mesa-people">
+            {people.map((person) => (
+              <li key={person.key} className="mesa-person" data-stage={person.stage}>
+                <div className="mesa-person__head">
+                  <strong>{person.name}</strong>
+                  <span className="mesa-person__total">
+                    {(person.totalCents > 0 || person.waitingCents === 0) && <span>{formatPrice(person.totalCents)}</span>}
+                    <small>
+                      {person.waitingCents > 0
+                        ? `${person.totalCents > 0 ? '+ ' : ''}${formatPrice(person.waitingCents)} aguardando aceite`
+                        : `total de ${person.name}`}
+                    </small>
+                  </span>
+                </div>
+                <p className="mesa-person__status" role="status">
+                  {cardStatusText(person, awaiting)}
+                </p>
+                {STEPS.some(([stage]) => stage === person.stage) && (
+                  <ol className="mesa-stage" aria-label="Etapa do pedido">
+                    {STEPS.map(([stage, label], index) => {
+                      const at = STEPS.findIndex(([id]) => id === person.stage)
+                      return (
+                        <li key={stage} className={index < at ? 'is-done' : index === at ? 'is-current' : ''}>
+                          {label}
+                        </li>
+                      )
+                    })}
+                  </ol>
+                )}
+                {person.orders.map((order) => (
+                  <section key={order.id} className={`mesa-round is-${order.status}`}>
+                    <p className="mesa-round__head">
+                      <span>
+                        {formatClock(order.createdAtMs)} · {itemCount(order)}
+                      </span>
+                      <span className={`mesa-chip is-${order.status}`}>
+                        {order.pending ? 'Enviando…' : CUSTOMER_STATUS[order.status]}
+                        {(order.status === 'recusado' || order.status === 'cancelado') && order.reason ? ` · ${order.reason}` : ''}
+                      </span>
+                    </p>
+                    <ul className="order-items">
+                      {order.items.map((item, index) => (
+                        <li key={`${item.productId}-${index}`}>
+                          <span>
+                            {item.qty}× {item.name}
+                            {item.note && <em> · Obs.: {item.note}</em>}
+                          </span>
+                          <span>{formatPrice(item.priceCents * item.qty)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                    {order.status === 'enviado' && order.customerId === myUid && (
+                      <button type="button" className="text-btn" disabled={busy === order.id} onClick={() => onCancel(order.id)}>
+                        Cancelar pedido
+                      </button>
+                    )}
+                  </section>
                 ))}
-              </ul>
-              {order.status === 'enviado' && order.customerId === myUid && (
-                <button
-                  type="button"
-                  className="text-btn"
-                  disabled={busy === order.id}
-                  onClick={() => onCancel(order.id)}
-                >
-                  Cancelar pedido
-                </button>
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      <p className="cart__total">
-        Total da mesa <strong data-testid="mesa-tab-total">{formatPrice(total)}</strong>
-      </p>
-      {orders.some((order) => order.status === 'enviado') && (
-        <p className="muted">Pedidos enviados entram no total quando a cozinha aceita.</p>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
       {error && (
         <p className="alert" role="alert">

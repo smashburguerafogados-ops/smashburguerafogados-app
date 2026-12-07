@@ -367,19 +367,89 @@ export function orderName(tab: Tab | undefined, order: TableOrder): string {
   return tab?.nameOverrides[order.customerId] || order.customerName
 }
 
+/** Same person typed twice: "  JAM " and "jam" are one name. Without a name, the phone is the person. */
+export function nameKey(name: string, fallback = ''): string {
+  const key = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim()
+  return key || fallback
+}
+
+/** Where a person's card stands: the live round that is furthest from the table, or how it ended. */
+export type CardStage = TableOrderStatus
+
+const LIVE_ORDER: TableOrderStatus[] = ['enviado', 'preparo', 'pronto']
+
+export function cardStage(orders: TableOrder[]): CardStage {
+  const live = orders.filter((order) => LIVE_ORDER.includes(order.status))
+  if (live.length > 0) return live.reduce((far, order) => (LIVE_ORDER.indexOf(order.status) < LIVE_ORDER.indexOf(far.status) ? order : far)).status
+  const ended = [...orders].sort((a, b) => b.createdAtMs - a.createdAtMs)[0]
+  return ended?.status ?? 'cancelado'
+}
+
+/** Everything one name ordered at an atendimento, all rounds together. */
+export type PersonGroup = {
+  key: string
+  name: string
+  /** Phones behind this name. More than one when two people typed the same name. */
+  uids: string[]
+  /** Rounds, oldest first. */
+  orders: TableOrder[]
+  stage: CardStage
+  /** Accepted rounds only: the same rule as `tabTotal`. */
+  totalCents: number
+  /** Rounds still waiting for the kitchen. */
+  waitingCents: number
+  firstAtMs: number
+}
+
+/** One group per name, in order of the first round. The name shown is the first spelling (or the admin's correction). */
+export function groupByPerson(tab: Tab | undefined, orders: TableOrder[]): PersonGroup[] {
+  const sorted = [...orders].sort((a, b) => a.createdAtMs - b.createdAtMs)
+  const groups = new Map<string, PersonGroup>()
+  for (const order of sorted) {
+    const name = orderName(tab, order)
+    const key = nameKey(name, order.customerId)
+    const group = groups.get(key) ?? { key, name: name.trim(), uids: [], orders: [], stage: 'cancelado' as CardStage, totalCents: 0, waitingCents: 0, firstAtMs: order.createdAtMs }
+    if (!group.uids.includes(order.customerId)) group.uids.push(order.customerId)
+    group.orders.push(order)
+    groups.set(key, group)
+  }
+  return [...groups.values()].map((group) => ({
+    ...group,
+    stage: cardStage(group.orders),
+    totalCents: tabTotal(group.orders),
+    waitingCents: pendingOrders(group.orders).reduce((sum, order) => sum + order.totalCents, 0),
+  }))
+}
+
+/** The line under the person's name. `awaiting`: the first order still waits for the admin. */
+export function cardStatusText(group: PersonGroup, awaiting: boolean): string {
+  if (group.stage === 'enviado') {
+    if (group.orders.some((order) => order.status === 'enviado' && order.pending)) return 'Enviando…'
+    return awaiting ? 'Enviado, aguardando o atendente aprovar' : CUSTOMER_STATUS.enviado
+  }
+  if (group.stage === 'recusado' || group.stage === 'cancelado') {
+    const last = [...group.orders].reverse().find((order) => order.status === group.stage)
+    return last?.reason ? `${CUSTOMER_STATUS[group.stage]} · ${last.reason}` : CUSTOMER_STATUS[group.stage]
+  }
+  return CUSTOMER_STATUS[group.stage]
+}
+
 export type PersonItems = { uid: string; name: string; items: TableOrderItem[]; totalCents: number }
 
-/** Accepted items of an atendimento, grouped by who ordered them, in order of the first order. */
+/** Accepted items of an atendimento, grouped by name like the order cards, in order of the first order. */
 export function itemsByPerson(tab: Tab, orders: TableOrder[]): PersonItems[] {
-  const people = new Map<string, PersonItems>()
-  for (const order of orders) {
-    if (order.tabId !== tab.id || (order.status !== 'preparo' && order.status !== 'pronto')) continue
-    const person = people.get(order.customerId) ?? { uid: order.customerId, name: orderName(tab, order), items: [], totalCents: 0 }
-    person.items.push(...order.items)
-    person.totalCents += order.totalCents
-    people.set(order.customerId, person)
-  }
-  return [...people.values()]
+  const accepted = orders.filter((order) => order.tabId === tab.id && (order.status === 'preparo' || order.status === 'pronto'))
+  return groupByPerson(tab, accepted).map((group) => ({
+    uid: group.uids[0],
+    name: group.name,
+    items: group.orders.flatMap((order) => order.items),
+    totalCents: group.totalCents,
+  }))
 }
 
 /** No order and no seat change for this long: the card stands out. */

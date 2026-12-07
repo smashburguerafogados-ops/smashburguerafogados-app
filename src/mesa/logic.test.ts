@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import {
   IDLE_MS,
+  cardStage,
+  cardStatusText,
+  groupByPerson,
+  nameKey,
   OLD_MS,
   SESSION_MS,
   canReopen,
@@ -437,5 +441,102 @@ describe('price list for the rules (S30)', () => {
     expect(expectedLineCents(line, list)).toBeNull()
     expect(expectedLineCents({ ...line, extraIds: ['ovo'] }, list)).toBeNull()
     expect(expectedLineCents({ ...line, productId: 'sumiu', extraIds: [] }, list)).toBeNull()
+  })
+})
+
+describe('one card per name (groupByPerson)', () => {
+  const line = (name: string, priceCents: number) => ({ productId: name, name, priceCents, qty: 1, note: '' })
+  const round = (id: string, customerId: string, customerName: string, status: TableOrder['status'], cents: number, minute: number, reason = ''): TableOrder => ({
+    id,
+    tabId: 'm',
+    customerId,
+    customerName,
+    items: [line(id, cents)],
+    totalCents: cents,
+    status,
+    reason,
+    createdAtMs: T0 + minute * MIN,
+  })
+  const mesa = seated('m', 1, { hostUid: 'a' })
+
+  it('ignores case, accents and extra spaces in the name', () => {
+    expect(nameKey('  JAM ')).toBe('jam')
+    expect(nameKey('Jam')).toBe('jam')
+    expect(nameKey('João   Silva')).toBe('joao silva')
+    expect(nameKey('JOAO silva')).toBe('joao silva')
+    expect(nameKey('   ', 'uid-1')).toBe('uid-1')
+  })
+
+  it('joins the rounds of the same name and keeps different names apart', () => {
+    const orders = [
+      round('1', 'a', 'Jam', 'pronto', 13100, 0),
+      round('3', 'b', 'Bia', 'enviado', 5000, 24),
+      round('2', 'a', 'jam ', 'preparo', 1000, 21),
+    ]
+    const groups = groupByPerson(mesa, orders)
+    expect(groups.map((g) => g.name)).toEqual(['Jam', 'Bia'])
+    expect(groups[0].orders.map((o) => o.id)).toEqual(['1', '2'])
+    expect(groups[0].totalCents).toBe(14100)
+    expect(groups[0].waitingCents).toBe(0)
+    expect(groups[1].orders.map((o) => o.id)).toEqual(['3'])
+    expect(groups[1].totalCents).toBe(0)
+    expect(groups[1].waitingCents).toBe(5000)
+    expect(groups.reduce((sum, g) => sum + g.totalCents, 0)).toBe(tabTotal(orders))
+  })
+
+  it('merges two phones that typed the same name, and the admin correction splits them', () => {
+    const orders = [round('1', 'a', 'João', 'preparo', 2000, 0), round('2', 'b', 'JOÃO', 'preparo', 3000, 5)]
+    const same = groupByPerson(mesa, orders)
+    expect(same).toHaveLength(1)
+    expect(same[0].uids).toEqual(['a', 'b'])
+    expect(same[0].totalCents).toBe(5000)
+    const split = groupByPerson({ ...mesa, nameOverrides: { b: 'João do bar' } }, orders)
+    expect(split.map((g) => g.name)).toEqual(['João', 'João do bar'])
+  })
+
+  it('has no name: the phone is the person', () => {
+    const groups = groupByPerson(mesa, [round('1', 'a', '', 'preparo', 100, 0), round('2', 'b', ' ', 'preparo', 100, 1), round('3', 'a', '', 'pronto', 100, 2)])
+    expect(groups.map((g) => g.uids)).toEqual([['a'], ['b']])
+  })
+
+  it('takes the stage of the round furthest from the table', () => {
+    expect(cardStage([round('1', 'a', 'Jam', 'pronto', 1, 0), round('2', 'a', 'Jam', 'preparo', 1, 1)])).toBe('preparo')
+    expect(cardStage([round('1', 'a', 'Jam', 'pronto', 1, 0), round('2', 'a', 'Jam', 'enviado', 1, 1)])).toBe('enviado')
+    expect(cardStage([round('1', 'a', 'Jam', 'pronto', 1, 0), round('2', 'a', 'Jam', 'pronto', 1, 1)])).toBe('pronto')
+    expect(cardStage([round('1', 'a', 'Jam', 'recusado', 1, 0), round('2', 'a', 'Jam', 'preparo', 1, 1)])).toBe('preparo')
+    expect(cardStage([round('1', 'a', 'Jam', 'recusado', 1, 0), round('2', 'a', 'Jam', 'cancelado', 1, 1)])).toBe('cancelado')
+    expect(cardStage([round('1', 'a', 'Jam', 'cancelado', 1, 0), round('2', 'a', 'Jam', 'recusado', 1, 1)])).toBe('recusado')
+  })
+
+  it('counts only accepted rounds and mutes the ended ones', () => {
+    const [group] = groupByPerson(mesa, [
+      round('1', 'a', 'Jam', 'pronto', 1000, 0),
+      round('2', 'a', 'Jam', 'preparo', 2000, 1),
+      round('3', 'a', 'Jam', 'enviado', 400, 2),
+      round('4', 'a', 'Jam', 'recusado', 800, 3),
+      round('5', 'a', 'Jam', 'cancelado', 900, 4),
+    ])
+    expect(group.totalCents).toBe(3000)
+    expect(group.waitingCents).toBe(400)
+    expect(group.stage).toBe('enviado')
+  })
+
+  it('writes the status line for each stage', () => {
+    const one = (status: TableOrder['status'], extra: Partial<TableOrder> = {}) => groupByPerson(mesa, [{ ...round('1', 'a', 'Jam', status, 100, 0), ...extra }])[0]
+    expect(cardStatusText(one('enviado'), true)).toBe('Enviado, aguardando o atendente aprovar')
+    expect(cardStatusText(one('enviado'), false)).toBe('Enviado')
+    expect(cardStatusText(one('enviado', { pending: true }), true)).toBe('Enviando…')
+    expect(cardStatusText(one('preparo'), true)).toBe('Aceito, em preparo')
+    expect(cardStatusText(one('pronto'), false)).toBe('Pronto, indo para a mesa')
+    expect(cardStatusText(one('recusado', { reason: 'Acabou o pão' }), false)).toBe('Recusado · Acabou o pão')
+    expect(cardStatusText(one('cancelado'), false)).toBe('Cancelado')
+  })
+
+  it('groups the bill by name as well', () => {
+    const orders = [round('1', 'a', 'Jam', 'preparo', 1000, 0), round('2', 'b', 'jam', 'pronto', 500, 1), round('3', 'c', 'Bia', 'pronto', 700, 2)]
+    expect(itemsByPerson(mesa, orders).map((p) => [p.name, p.totalCents])).toEqual([
+      ['Jam', 1500],
+      ['Bia', 700],
+    ])
   })
 })
