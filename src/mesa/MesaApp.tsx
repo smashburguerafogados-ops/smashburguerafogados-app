@@ -49,8 +49,6 @@ import {
   sessionLeftMs,
   sessionLive,
   tableForNewcomer,
-  tableLost,
-  unusedExpired,
   type Tab,
   type TableOrder,
   type TableSession,
@@ -89,11 +87,10 @@ function useAnonymousUid(): { uid: string; failed: boolean } {
   return { uid, failed }
 }
 
-function viewOf(tab: Tab | null, tabs: Tab[], slots: TableSlot[], now: number): TableView {
+function viewOf(tab: Tab | null, tabs: Tab[], now: number): TableView {
   if (!tab) return { kind: 'none' }
   if (tab.state === 'fechado') return { kind: 'closed', tab }
   if (tab.state === 'fila') return { kind: 'queue', tab, position: Math.max(1, queuePosition(tabs, tab.id, now)) }
-  if (!tab.ordered && (unusedExpired(tab, now) || tableLost(tab, slots, now))) return { kind: 'lost', tab }
   return { kind: 'seated', tab }
 }
 
@@ -187,7 +184,7 @@ export function MesaApp() {
     return () => stops.forEach((stop) => stop())
   }, [tabId])
 
-  const view = viewOf(tab, tabs, slots, now)
+  const view = viewOf(tab, tabs, now)
   const live = sessionLive(session, now)
   const leftMs = sessionLeftMs(session, now)
   const activeTab = view.kind === 'seated' || view.kind === 'queue' ? view.tab : null
@@ -216,7 +213,7 @@ export function MesaApp() {
     setBusy('scan')
     setError('')
     try {
-      const keep = session && view.kind !== 'closed' && view.kind !== 'lost' ? session : null
+      const keep = session && view.kind !== 'closed' ? session : null
       await startSession(uid, name, token, keep)
       setScanned(true)
     } catch {
