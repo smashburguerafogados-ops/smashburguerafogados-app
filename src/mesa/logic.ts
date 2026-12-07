@@ -51,6 +51,8 @@ export type TableOrderItem = {
   priceCents: number
   qty: number
   note: string
+  /** Missing on orders sent before the app recorded the add-ons. */
+  extraIds?: string[]
 }
 
 export type TableOrder = {
@@ -399,4 +401,48 @@ export function canReopen(tab: Tab, slots: TableSlot[], openTables: number): boo
   const slot = bySlot(slots).get(tab.table)
   if (!slot || slot.tabId === tab.id) return true
   return slot.tabId === '' && (slot.seatedAtMs ?? 0) <= tab.closedAtMs + 60_000
+}
+
+/** tableConfig/prices: what the rules check table orders against. */
+export type PriceList = Record<string, { cents: number; extras: Record<string, number> }>
+
+type PricedProduct = { id: string; price: number; extras?: Array<{ id: string; price: number }> }
+
+/** The price list for the products on sale now, in cents. */
+export function priceList(products: PricedProduct[]): PriceList {
+  const list: PriceList = {}
+  for (const product of [...products].sort((a, b) => a.id.localeCompare(b.id))) {
+    const extras: Record<string, number> = {}
+    for (const extra of [...(product.extras ?? [])].sort((a, b) => a.id.localeCompare(b.id))) extras[extra.id] = Math.round(extra.price * 100)
+    list[product.id] = { cents: Math.round(product.price * 100), extras }
+  }
+  return list
+}
+
+export function samePrices(a: PriceList | null, b: PriceList): boolean {
+  if (!a) return false
+  const keys = Object.keys(b)
+  if (Object.keys(a).length !== keys.length) return false
+  return keys.every((id) => {
+    const left = a[id]
+    const right = b[id]
+    if (!left || left.cents !== right.cents) return false
+    const extraKeys = Object.keys(right.extras)
+    return Object.keys(left.extras).length === extraKeys.length && extraKeys.every((extra) => left.extras[extra] === right.extras[extra])
+  })
+}
+
+/**
+ * What a line should cost by the price list, or null when it cannot tell (an
+ * older order without add-ons recorded, or a product off the list).
+ */
+export function expectedLineCents(item: TableOrderItem, prices: PriceList): number | null {
+  const entry = prices[item.productId]
+  if (!entry || !item.extraIds) return null
+  let cents = entry.cents
+  for (const extra of item.extraIds) {
+    if (entry.extras[extra] === undefined) return null
+    cents += entry.extras[extra]
+  }
+  return cents
 }

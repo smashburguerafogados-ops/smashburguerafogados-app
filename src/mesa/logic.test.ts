@@ -5,6 +5,9 @@ import {
   SESSION_MS,
   canReopen,
   countsAsRevenue,
+  expectedLineCents,
+  priceList,
+  samePrices,
   freeTables,
   isIdle,
   itemsByPerson,
@@ -400,5 +403,33 @@ describe('closing and bills (S20, S22, S24, S25, S3/S29)', () => {
     const old = seated('velha', 2, { openedAtMs: T0 - OLD_MS })
     const waiting = tab('fila', { openedAtMs: T0 - OLD_MS - MIN, ordered: true })
     expect(oldTabs([mesa, old, waiting, { ...old, id: 'f', state: 'fechado' }], T0).map((entry) => entry.id)).toEqual(['fila', 'velha'])
+  })
+})
+
+describe('price list for the rules (S30)', () => {
+  const products = [
+    { id: 'smash', price: 28, extras: [{ id: 'bacon', price: 5 }, { id: 'cheddar', price: 4.5 }] },
+    { id: 'refri', price: 7 },
+  ]
+
+  it('turns the menu into cents and notices any change', () => {
+    const list = priceList(products)
+    expect(list).toEqual({ refri: { cents: 700, extras: {} }, smash: { cents: 2800, extras: { bacon: 500, cheddar: 450 } } })
+    expect(samePrices(list, priceList([...products].reverse()))).toBe(true)
+    expect(samePrices(null, list)).toBe(false)
+    expect(samePrices(list, priceList([{ ...products[0], price: 29 }, products[1]]))).toBe(false)
+    expect(samePrices(list, priceList([products[0]]))).toBe(false)
+    expect(samePrices(list, priceList([{ ...products[0], extras: [{ id: 'bacon', price: 6 }, { id: 'cheddar', price: 4.5 }] }, products[1]]))).toBe(false)
+  })
+
+  it('knows what a line should cost, and says so only when it can tell', () => {
+    const list = priceList(products)
+    const line = { productId: 'smash', name: 'Smash', priceCents: 3300, qty: 2, note: '' }
+    expect(expectedLineCents({ ...line, extraIds: ['bacon'] }, list)).toBe(3300)
+    expect(expectedLineCents({ ...line, extraIds: ['bacon', 'cheddar'] }, list)).toBe(3750)
+    expect(expectedLineCents({ ...line, extraIds: [] }, list)).toBe(2800)
+    expect(expectedLineCents(line, list)).toBeNull()
+    expect(expectedLineCents({ ...line, extraIds: ['ovo'] }, list)).toBeNull()
+    expect(expectedLineCents({ ...line, productId: 'sumiu', extraIds: [] }, list)).toBeNull()
   })
 })

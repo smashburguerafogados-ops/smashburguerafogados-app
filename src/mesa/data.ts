@@ -97,6 +97,9 @@ export function parseTableOrder(id: string, data: Data): TableOrder | null {
           priceCents: whole(item.priceCents),
           qty: Math.max(1, whole(item.qty)),
           note: text(item.note),
+          ...(Array.isArray(item.extraIds)
+            ? { extraIds: item.extraIds.filter((extra): extra is string => typeof extra === 'string') }
+            : {}),
         }))
     : []
   return {

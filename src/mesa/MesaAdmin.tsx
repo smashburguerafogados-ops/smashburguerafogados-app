@@ -6,7 +6,9 @@ import { mapAuthError } from '../lib/errors'
 import { formatPrice } from '../lib/money'
 import { applyDocumentTheme } from '../lib/theme'
 import { auth, authReady, db } from './firebase'
-import { seatFromQueue, watchSalon, watchTables, type StaffCall } from './data'
+import { seatFromQueue, watchSalon, watchStatus, watchTables, type SalonStatus, type StaffCall } from './data'
+import { watchRemoteCatalog } from '../lib/remoteCatalog'
+import { useOnline } from './useOnline'
 import {
   ADMIN_WINDOW_MS,
   ackBill,
@@ -16,16 +18,21 @@ import {
   expireTab,
   moveTab,
   removeFromQueue,
+  removeMember,
   reopenTab,
   saveAccessToken,
   saveNames,
   saveOpenTables,
+  savePrices,
+  saveTableAppOpen,
   setOrdered,
   setTableOrderStatus,
   watchAccessToken,
   watchCalls,
   watchOrdersSince,
+  watchPrices,
   watchSessionsSince,
+  watchTabCodes,
   watchTabsSince,
 } from './adminData'
 import { useAlarm } from './alerts'
@@ -35,6 +42,7 @@ import {
   bySlot,
   canReopen,
   countsAsRevenue,
+  expectedLineCents,
   formatClock,
   formatDayClock,
   freeTables,
@@ -49,6 +57,8 @@ import {
   orderName,
   pendingBills,
   pendingOrders,
+  priceList,
+  samePrices,
   queue,
   tabMembers,
   tabNames,
@@ -56,6 +66,7 @@ import {
   tableFree,
   byId,
   type PersonItems,
+  type PriceList,
   type Tab,
   type TableOrder,
   type TableSession,
@@ -411,9 +422,10 @@ type NamesDialogProps = {
   orders: TableOrder[]
   onClose: () => void
   onDone: (names: Record<string, string>) => Promise<void>
+  onRemove: (uid: string) => Promise<void>
 }
 
-function NamesDialog({ tab, sessions, orders, onClose, onDone }: NamesDialogProps) {
+function NamesDialog({ tab, sessions, orders, onClose, onDone, onRemove }: NamesDialogProps) {
   const typed = tabMembers({ ...tab, nameOverrides: {} }, sessions, orders)
   const [names, setNames] = useState(() => Object.fromEntries(typed.map((member) => [member.uid, tab.nameOverrides[member.uid] ?? member.name])))
   const [busy, setBusy] = useState(false)
@@ -422,16 +434,38 @@ function NamesDialog({ tab, sessions, orders, onClose, onDone }: NamesDialogProp
     <Overlay label="Editar nomes" onClose={onClose} variant="popup">
       <p className="eyebrow">{placeOf(tab, 0)}</p>
       <h2>Editar nomes</h2>
-      {typed.map((member) => (
-        <label key={member.uid} className="field">
-          <span>Digitado: {member.name}</span>
-          <input
-            maxLength={40}
-            value={names[member.uid] ?? ''}
-            onChange={(event) => setNames((current) => ({ ...current, [member.uid]: event.target.value }))}
-          />
-        </label>
-      ))}
+      {typed.map((member) => {
+        const removable = member.uid !== tab.hostUid && sessions.some((session) => session.uid === member.uid && session.tabId === tab.id)
+        return (
+          <div key={member.uid} className="mesa-admin__member" data-testid="member">
+            <label className="field">
+              <span>Digitado: {member.name}</span>
+              <input
+                maxLength={40}
+                value={names[member.uid] ?? ''}
+                onChange={(event) => setNames((current) => ({ ...current, [member.uid]: event.target.value }))}
+              />
+            </label>
+            {removable && (
+              <button
+                type="button"
+                className="text-btn"
+                disabled={busy}
+                onClick={() => {
+                  if (!window.confirm(`Tirar ${member.name} da mesa? O celular sai do atendimento e não volta com o código.`)) return
+                  setBusy(true)
+                  setError('')
+                  void onRemove(member.uid)
+                    .catch(() => setError('Não foi possível tirar da mesa.'))
+                    .finally(() => setBusy(false))
+                }}
+              >
+                Tirar da mesa
+              </button>
+            )}
+          </div>
+        )
+      })}
       {error && (
         <p className="alert" role="alert">
           {error}
@@ -525,6 +559,12 @@ function Panel({ user }: PanelProps) {
   const [error, setError] = useState('')
   const [calls, setCalls] = useState<StaffCall[]>([])
   const [qrOpen, setQrOpen] = useState(false)
+  const [codes, setCodes] = useState<Map<string, string>>(new Map())
+  const [status, setStatus] = useState<SalonStatus>({ open: true, qrChangedAtMs: null })
+  const [prices, setPrices] = useState<PriceList | null | undefined>(undefined)
+  const [menuPrices, setMenuPrices] = useState<PriceList | null>(null)
+  const syncing = useRef(false)
+  const online = useOnline()
   const working = useRef(false)
   const [since] = useState(() => Date.now() - ADMIN_WINDOW_MS)
 
@@ -542,9 +582,26 @@ function Panel({ user }: PanelProps) {
       watchSessionsSince(Date.now() - 24 * 60 * 60 * 1000, setSessions, fail),
       watchAccessToken(setToken, fail),
       watchCalls(setCalls, fail),
+      watchTabCodes(setCodes, () => undefined),
+      watchStatus(setStatus, () => undefined),
+      watchPrices(setPrices, () => undefined),
+      watchRemoteCatalog(
+        (catalog) => setMenuPrices(priceList(catalog.products)),
+        () => undefined,
+      ),
     ]
     return () => stops.forEach((stop) => stop())
   }, [since])
+
+  useEffect(() => {
+    if (prices === undefined || !menuPrices || syncing.current || samePrices(prices, menuPrices)) return
+    syncing.current = true
+    void savePrices(menuPrices)
+      .catch(() => undefined)
+      .finally(() => {
+        syncing.current = false
+      })
+  }, [prices, menuPrices])
 
   const openTabs = useMemo(() => tabs.filter((tab) => tab.state !== 'fechado'), [tabs])
 
@@ -624,8 +681,15 @@ function Panel({ user }: PanelProps) {
     const seated = tab?.state === 'mesa'
     const first = firstOrders.has(order.id)
     const held = !first && order.status === 'enviado' && tab !== undefined && approvals.has(tab.id)
+    const expected = order.items.map((item) => (order.status === 'enviado' && prices ? expectedLineCents(item, prices) : null))
+    const flagged = order.items.some((item, index) => expected[index] !== null && expected[index] !== item.priceCents)
     return (
-      <li key={order.id} className={`mesa-admin__order is-${order.status}${first ? ' is-approval' : ''}`}>
+      <li key={order.id} className={`mesa-admin__order is-${order.status}${first ? ' is-approval' : ''}${flagged ? ' is-flagged' : ''}`}>
+        {flagged && (
+          <p className="mesa-admin__flag" role="alert" data-testid="price-flag">
+            Preço diferente do cardápio. Confira antes de aceitar.
+          </p>
+        )}
         {first && (
           <div className="mesa-admin__approve" data-testid="approval">
             <span className="eyebrow">Novo atendimento · aprovar</span>
@@ -646,6 +710,9 @@ function Panel({ user }: PanelProps) {
               <span>
                 {item.qty}× {item.name}
                 {item.note && <em> · Obs.: {item.note}</em>}
+                {expected[index] !== null && expected[index] !== item.priceCents && (
+                  <em className="mesa-admin__flag-line"> · Cardápio: {formatPrice((expected[index] ?? 0) * item.qty)}</em>
+                )}
               </span>
               <span>{formatPrice(item.priceCents * item.qty)}</span>
             </li>
@@ -729,9 +796,24 @@ function Panel({ user }: PanelProps) {
           >
             QR do salão
           </button>
-          {!alarm.enabled && <p className="mesa-admin__alerts-hint">Liga som, vibração e tela acesa.</p>}
         </div>
       </header>
+      {!online && (
+        <p className="mesa-admin__strip mesa-admin__strip--offline no-print" role="alert" data-testid="admin-offline">
+          Sem conexão. Pedidos, contas e chamados novos só aparecem quando a internet voltar.
+        </p>
+      )}
+      {!alarm.enabled ? (
+        <p className="mesa-admin__strip no-print" role="status" data-testid="alerts-off">
+          Alertas desligados: sem som, sem vibração e a tela pode apagar. Toque em "Ativar alertas".
+        </p>
+      ) : (
+        !alarm.awake && (
+          <p className="mesa-admin__strip no-print" role="status" data-testid="alerts-awake">
+            Este aparelho não mantém a tela acesa. Deixe o painel aberto e a tela ligada.
+          </p>
+        )
+      )}
       {alarmText && (
         <p className="mesa-admin__alarm no-print" role="alert">
           {alarmText}
@@ -792,6 +874,22 @@ function Panel({ user }: PanelProps) {
           {section === 'mesas' && (
             <section aria-label="Mesas" className="mesa-admin__section">
               <div className="mesa-admin__row">
+                <span>
+                  Pedido pelo celular: <strong data-testid="table-app-state">{status.open ? 'aberto' : 'fechado'}</strong>
+                </span>
+                <button
+                  type="button"
+                  className={status.open ? 'btn btn--ghost' : 'btn'}
+                  disabled={busy === 'switch'}
+                  onClick={() =>
+                    void run('switch', () => saveTableAppOpen(!status.open), 'Não foi possível mudar o pedido pelo celular.')
+                  }
+                >
+                  {status.open ? 'Fechar pedidos' : 'Abrir pedidos'}
+                </button>
+              </div>
+              {!status.open && <p className="muted">Os clientes veem o cardápio, mas não enviam pedidos. O delivery não muda.</p>}
+              <div className="mesa-admin__row">
                 <span>Mesas abertas</span>
                 <div className="mesa-admin__stepper">
                   <button type="button" className="btn btn--ghost" aria-label="Menos uma mesa" onClick={() => setDraftTables(Math.max(0, shownTables - 1))}>
@@ -846,6 +944,11 @@ function Panel({ user }: PanelProps) {
                       ) : (
                         <>
                           <span>{namesOf(tab, sessions, ordersOf(tab.id)) || 'Ocupada'}</span>
+                          {codes.get(tab.id) && (
+                            <span className="mesa-admin__code" data-testid="table-code">
+                              Código <strong>{codes.get(tab.id)}</strong>
+                            </span>
+                          )}
                           <span className="muted">
                             Desde {formatDayClock(tab.seatedAtMs)} · {tabOrders.length} {tabOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
                             {formatPrice(tabTotal(tabOrders))}
@@ -1033,6 +1136,7 @@ function Panel({ user }: PanelProps) {
           orders={ordersOf(naming.id)}
           onClose={() => setNaming(null)}
           onDone={(names) => saveNames(naming, names)}
+          onRemove={(uid) => removeMember(naming, uid)}
         />
       )}
       {refusing && (

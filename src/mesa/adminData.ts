@@ -1,5 +1,6 @@
 import {
   Timestamp,
+  arrayUnion,
   collection,
   deleteDoc,
   doc,
@@ -14,7 +15,7 @@ import {
 } from 'firebase/firestore'
 import { db } from './firebase'
 import { cleanName, parseCall, parseSession, parseTab, parseTableOrder, type StaffCall } from './data'
-import { countsAsRevenue, type Tab, type TableOrder, type TableOrderStatus, type TableSession, type TableSlot } from './logic'
+import { countsAsRevenue, type PriceList, type Tab, type TableOrder, type TableOrderStatus, type TableSession, type TableSlot } from './logic'
 
 type Data = Record<string, unknown>
 type Docs = { docs: Array<{ id: string; data: (options?: { serverTimestamps: 'estimate' }) => unknown }> }
@@ -226,4 +227,47 @@ export async function saveNames(tab: Tab, names: Record<string, string>): Promis
       .filter(([, name]) => name !== ''),
   )
   await updateDoc(doc(db, 'tabs', tab.id), { nameOverrides: overrides })
+}
+
+export function watchTabCodes(onNext: (codes: Map<string, string>) => void, onError: () => void): () => void {
+  return onSnapshot(
+    collection(db, 'tabCodes'),
+    (snapshot: Docs) => {
+      const codes = new Map<string, string>()
+      for (const entry of snapshot.docs) {
+        const code = ((entry.data() ?? {}) as Data).code
+        if (typeof code === 'string') codes.set(entry.id, code)
+      }
+      onNext(codes)
+    },
+    () => onError(),
+  )
+}
+
+/** The table app's own switch, apart from the delivery one. Phones read it. */
+export async function saveTableAppOpen(open: boolean): Promise<void> {
+  await setDoc(doc(db, 'tableConfig', 'status'), { open }, { merge: true })
+}
+
+export function watchPrices(onNext: (prices: PriceList | null) => void, onError: () => void): () => void {
+  return onSnapshot(
+    doc(db, 'tableConfig', 'prices'),
+    (snapshot) => {
+      const products = snapshot.exists() ? (snapshot.data() as Data).products : null
+      onNext(products && typeof products === 'object' ? (products as PriceList) : null)
+    },
+    () => onError(),
+  )
+}
+
+export async function savePrices(products: PriceList): Promise<void> {
+  await setDoc(doc(db, 'tableConfig', 'prices'), { products, updatedAt: serverTimestamp() })
+}
+
+/** Takes a phone out of the atendimento: it cannot join again with the code, and its session ends. */
+export async function removeMember(tab: Tab, uid: string): Promise<void> {
+  const batch = writeBatch(db)
+  batch.update(doc(db, 'tabs', tab.id), { removed: arrayUnion(uid) })
+  batch.delete(doc(db, 'tableSessions', uid))
+  await batch.commit()
 }

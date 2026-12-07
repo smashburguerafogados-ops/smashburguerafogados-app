@@ -51,6 +51,8 @@ export function chime(): void {
 
 export type AlarmState = {
   enabled: boolean
+  /** The screen stays on. False where the browser has no wake lock or refused it. */
+  awake: boolean
   /** Starts sound, vibration and the screen lock. Browsers only allow it after a tap. */
   enable: () => Promise<void>
 }
@@ -62,16 +64,23 @@ export type AlarmState = {
  */
 export function useAlarm(message: string): AlarmState {
   const [enabled, setEnabled] = useState(false)
+  const [awake, setAwake] = useState(false)
   const audio = useRef<AudioContext | null>(null)
   const lock = useRef<WakeLock | null>(null)
 
   const keepAwake = useCallback(async () => {
     const wake = (navigator as WakeLockNavigator).wakeLock
-    if (!wake || lock.current) return
+    if (!wake) {
+      setAwake(false)
+      return
+    }
+    if (lock.current) return
     try {
       lock.current = await wake.request('screen')
+      setAwake(true)
     } catch {
       lock.current = null
+      setAwake(false)
     }
   }, [])
 
@@ -125,5 +134,5 @@ export function useAlarm(message: string): AlarmState {
     [],
   )
 
-  return { enabled, enable }
+  return { enabled, awake, enable }
 }
