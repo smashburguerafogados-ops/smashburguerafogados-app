@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { Component, lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
 import { Navigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { watchCustomers } from '../lib/contacts'
@@ -19,6 +19,9 @@ import { ManagementScreen } from './ManagementScreen'
 import { RaffleScreen } from './RaffleScreen'
 import { ShopScreen } from './ShopControls'
 import { SideMenu } from './SideMenu'
+import './desk-tabs.css'
+
+const MesaDesk = lazy(() => import('../mesa/MesaAdmin').then((module) => ({ default: module.MesaDesk })))
 
 type AdminScreen =
   | 'create'
@@ -34,6 +37,64 @@ type AdminScreen =
   | 'broadcast'
   | 'raffle'
   | null
+
+type DeskView = 'delivery' | 'mesas'
+
+class MesaBoundary extends Component<{ active: boolean; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false }
+
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+
+  render() {
+    if (!this.state.failed) return this.props.children
+    return this.props.active ? (
+      <p className="alert" role="alert">
+        O painel das mesas não abriu. Recarregue a página.
+      </p>
+    ) : null
+  }
+}
+
+/** One panel for both kinds of order. The table side stays mounted so its alarm keeps working on the delivery view. */
+function AdminDesk() {
+  const [view, setView] = useState<DeskView>('delivery')
+  const [slot, setSlot] = useState<HTMLElement | null>(null)
+  const [novos, setNovos] = useState(0)
+  const [attention, setAttention] = useState(0)
+  const tabs: Array<{ id: DeskView; label: string; count: number }> = [
+    { id: 'delivery', label: 'Delivery', count: novos },
+    { id: 'mesas', label: 'Mesas', count: attention },
+  ]
+  return (
+    <>
+      <div className="desk-tabs" role="tablist" aria-label="Pedidos">
+        {tabs.map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            role="tab"
+            aria-selected={view === tab.id}
+            onClick={() => setView(tab.id)}
+          >
+            {tab.label}
+            {tab.count > 0 && <span className="desk-tabs__count">{tab.count}</span>}
+          </button>
+        ))}
+      </div>
+      <div ref={setSlot} />
+      <div hidden={view !== 'delivery'}>
+        <AdminPanel onNovos={setNovos} />
+      </div>
+      <MesaBoundary active={view === 'mesas'}>
+        <Suspense fallback={view === 'mesas' ? <p className="muted" role="status">Abrindo as mesas.</p> : null}>
+          <MesaDesk slot={slot} active={view === 'mesas'} onAttention={setAttention} />
+        </Suspense>
+      </MesaBoundary>
+    </>
+  )
+}
 
 function MenuIcon() {
   return (
@@ -171,7 +232,7 @@ export function AdminRoute() {
       }
     >
       <h1>Painel</h1>
-      <AdminPanel />
+      <AdminDesk />
       {menuOpen && (
         <SideMenu
           onClose={() => setMenuOpen(false)}

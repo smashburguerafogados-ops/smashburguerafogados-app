@@ -20,7 +20,7 @@ function orderItems(order: Order): string[] {
   return order.items.map((item) => `${item.qty}× ${item.name}`)
 }
 
-export function AdminPanel() {
+export function AdminPanel({ onNovos }: { onNovos?: (count: number) => void } = {}) {
   const [orders, setOrders] = useState<Order[]>([])
   const [status, setStatus] = useState<'loading' | 'ready' | 'error'>('loading')
   const [column, setColumn] = useState<OrderColumn>('novos')
@@ -48,6 +48,11 @@ export function AdminPanel() {
       ),
     [allTime],
   )
+
+  const novos = orders.filter((order) => columnOf(order.status) === 'novos').length
+  useEffect(() => {
+    onNovos?.(novos)
+  }, [novos, onNovos])
 
   function choose(next: OrderColumn) {
     setColumn(next)

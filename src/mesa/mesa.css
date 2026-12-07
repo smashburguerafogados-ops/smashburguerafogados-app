@@ -745,3 +745,28 @@
   justify-self: end;
   min-height: 36px;
 }
+
+.mesa-admin--embedded {
+  width: auto;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+
+.mesa-admin--embedded .mesa-admin__bar {
+  margin-bottom: 0;
+}
+
+@media print {
+  .qr-sheet,
+  .qr-sheet * {
+    visibility: visible !important;
+  }
+
+  .qr-sheet {
+    position: absolute;
+    inset: 0 auto auto 0;
+    width: 100%;
+  }
+}

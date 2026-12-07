@@ -56,6 +56,9 @@ vi.mock('firebase/auth', async () => {
   }
 })
 
+/** The table side of the admin panel is tested in desk.test.tsx; the delivery tests see the delivery panel alone. */
+vi.mock('../mesa/MesaAdmin', () => ({ MesaDesk: () => null }))
+
 vi.mock('firebase/firestore', async () => {
   const { firebaseMocks: mocks } = await import('./mocks')
   return {
@@ -78,6 +81,10 @@ vi.mock('firebase/firestore', async () => {
     deleteDoc: (...args: unknown[]) => mocks.deleteDoc(...args),
     onSnapshot: (...args: unknown[]) => mocks.onSnapshot(...args),
     serverTimestamp: vi.fn(() => 'SERVER_TIME'),
+    Timestamp: { fromMillis: (ms: number) => ({ toMillis: () => ms }) },
+    arrayUnion: vi.fn((...values: unknown[]) => ({ union: values })),
+    writeBatch: vi.fn(() => ({ set: vi.fn(), update: vi.fn(), delete: vi.fn(), commit: vi.fn(async () => undefined) })),
+    runTransaction: vi.fn(),
     deleteField: vi.fn(() => 'DELETE_FIELD'),
   }
 })

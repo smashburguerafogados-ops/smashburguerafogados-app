@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
 import { doc, getDoc } from 'firebase/firestore'
 import { Overlay } from '../components/Overlay'
@@ -79,6 +80,7 @@ import {
 } from './logic'
 import { QrSheet } from './QrSheet'
 import { useNow } from './useNow'
+import './mesa.css'
 
 type Gate = { status: 'loading' } | { status: 'signedOut' } | { status: 'ready'; user: User }
 type Section = 'mesas' | 'fila' | 'pedidos' | 'contas' | 'historico'
@@ -543,9 +545,16 @@ function RefuseDialog({ order, onClose, onDone }: RefuseDialogProps) {
   )
 }
 
-type PanelProps = { user: User }
+/** Inside the delivery panel: where the shared alarm shows, and whether the table view is the one on screen. */
+export type DeskProps = {
+  slot: HTMLElement | null
+  active: boolean
+  onAttention: (count: number) => void
+}
 
-function Panel({ user }: PanelProps) {
+type PanelProps = { user?: User; desk?: DeskProps }
+
+function Panel({ user, desk }: PanelProps) {
   const now = useNow(5_000)
   const [section, setSection] = useState<Section>('pedidos')
   const [openTables, setOpenTables] = useState(0)
@@ -649,6 +658,11 @@ function Panel({ user }: PanelProps) {
     .filter(Boolean)
     .join(' · ')
   const alarm = useAlarm(alarmText)
+  const attention = approvals.size + regularOrders + bills.length + calls.length
+  const reportAttention = desk?.onAttention
+  useEffect(() => {
+    reportAttention?.(attention)
+  }, [attention, reportAttention])
   const kitchen = liveOrders(orders)
     .filter((order) => tabMap.get(order.tabId)?.state !== 'fechado')
     .sort((a, b) => Number(firstOrders.has(b.id)) - Number(firstOrders.has(a.id)))
@@ -772,37 +786,26 @@ function Panel({ user }: PanelProps) {
     )
   }
 
-  return (
-    <main className="mesa-admin">
-      <header className="mesa-admin__bar no-print">
-        <h1>Painel da mesa</h1>
-        <button
-          type="button"
-          className="text-btn mesa-admin__signout"
-          aria-label={`Sair (${user.email})`}
-          onClick={() => void signOut(auth)}
-        >
-          Sair
+  const Root = desk ? 'section' : 'main'
+  const alertButtons = (
+    <>
+      <button
+        type="button"
+        className={alarm.enabled ? 'btn btn--ghost' : 'btn'}
+        onClick={() => void alarm.enable()}
+        aria-pressed={alarm.enabled}
+      >
+        {alarm.enabled ? 'Alertas ativos' : 'Ativar alertas'}
+      </button>
+      {(!desk || desk.active) && (
+        <button type="button" className="btn btn--ghost" aria-haspopup="dialog" onClick={() => setQrOpen(true)}>
+          QR do salão
         </button>
-        <div className="mesa-admin__alerts">
-          <button
-            type="button"
-            className={alarm.enabled ? 'btn btn--ghost' : 'btn'}
-            onClick={() => void alarm.enable()}
-            aria-pressed={alarm.enabled}
-          >
-            {alarm.enabled ? 'Alertas ativos' : 'Ativar alertas'}
-          </button>
-          <button
-            type="button"
-            className="btn btn--ghost"
-            aria-haspopup="dialog"
-            onClick={() => setQrOpen(true)}
-          >
-            QR do salão
-          </button>
-        </div>
-      </header>
+      )}
+    </>
+  )
+  const strips = (
+    <>
       {!online && (
         <p className="mesa-admin__strip mesa-admin__strip--offline no-print" role="alert" data-testid="admin-offline">
           Sem conexão. Pedidos, contas e chamados novos só aparecem quando a internet voltar.
@@ -844,6 +847,39 @@ function Panel({ user }: PanelProps) {
             </li>
           ))}
         </ul>
+      )}
+    </>
+  )
+
+  return (
+    <Root className={desk ? 'mesa-admin mesa-admin--embedded' : 'mesa-admin'} hidden={desk ? !desk.active : undefined}>
+      {desk ? (
+        desk.slot &&
+        createPortal(
+          <div className="mesa-admin mesa-admin--embedded">
+            <div className="mesa-admin__bar no-print">
+              <div className="mesa-admin__alerts">{alertButtons}</div>
+            </div>
+            {strips}
+          </div>,
+          desk.slot,
+        )
+      ) : (
+        <>
+          <header className="mesa-admin__bar no-print">
+            <h1>Painel da mesa</h1>
+            <button
+              type="button"
+              className="text-btn mesa-admin__signout"
+              aria-label={`Sair (${user?.email ?? ''})`}
+              onClick={() => void signOut(auth)}
+            >
+              Sair
+            </button>
+            <div className="mesa-admin__alerts">{alertButtons}</div>
+          </header>
+          {strips}
+        </>
       )}
       {qrOpen ? (
         <QrSheet
@@ -1151,7 +1187,7 @@ function Panel({ user }: PanelProps) {
           onDone={(reason) => setTableOrderStatus(refusing.id, 'recusado', reason)}
         />
       )}
-    </main>
+    </Root>
   )
 }
 
@@ -1170,4 +1206,9 @@ export function MesaAdmin() {
   }
   if (gate.status === 'signedOut') return <AdminLogin />
   return <Panel user={gate.user} />
+}
+
+/** The table side of the delivery panel: same data, one shared alarm. */
+export function MesaDesk(props: DeskProps) {
+  return <Panel desk={props} />
 }

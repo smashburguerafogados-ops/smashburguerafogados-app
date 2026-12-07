@@ -1,0 +1,31 @@
+.desk-tabs {
+  display: flex;
+  gap: 6px;
+  margin: 0 0 10px;
+}
+
+.desk-tabs button {
+  flex: 1 1 0;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+}
+
+.desk-tabs button[aria-selected='true'] {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+.desk-tabs__count {
+  display: inline-block;
+  min-width: 1.4em;
+  margin-left: 6px;
+  padding: 0 5px;
+  background: var(--closed);
+  color: #fff;
+  font-size: 0.8rem;
+  text-align: center;
+}
