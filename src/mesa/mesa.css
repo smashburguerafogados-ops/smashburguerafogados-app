@@ -466,3 +466,30 @@
   font-size: 0.85rem;
   word-break: break-all;
 }
+
+.popup__panel--qr {
+  width: min(520px, 100%);
+}
+
+.popup__panel--qr .mesa-admin__qr {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.popup__panel--qr .mesa-admin__qr > .btn {
+  justify-self: stretch;
+  min-height: 44px;
+}
+
+@media (max-width: 600px) {
+  .popup:has(.popup__panel--qr) {
+    padding: 8px;
+  }
+
+  .popup__panel--qr {
+    width: 100%;
+    height: calc(100dvh - 16px);
+    max-height: none;
+  }
+}
