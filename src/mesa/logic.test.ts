@@ -12,10 +12,12 @@ import {
   seatings,
   sessionLeftMs,
   sessionLive,
+  tabNames,
   tabTotal,
   tableForNewcomer,
   type Tab,
   type TableOrder,
+  type TableSession,
   type TableSlot,
 } from './logic'
 
@@ -37,6 +39,7 @@ function tab(id: string, extra: Partial<Tab> = {}): Tab {
     totalCents: 0,
     closedAtMs: null,
     paidWith: '',
+    names: [],
     ...extra,
   }
 }
@@ -177,5 +180,44 @@ describe('codes and QR', () => {
     expect(token).toHaveLength(24)
     expect(makeToken()).not.toBe(makeToken())
     expect(scanUrl('https://smashburguerafogados-mesa.web.app/', token)).toBe(`https://smashburguerafogados-mesa.web.app/?t=${token}`)
+  })
+})
+
+describe('tabNames', () => {
+  const session = (uid: string, name: string, tabId: string): TableSession => ({ uid, name, startedAtMs: T0, tabId, joinCode: '' })
+  const order = (id: string, customerId: string, customerName: string, tabId = 'a'): TableOrder => ({
+    id,
+    tabId,
+    customerId,
+    customerName,
+    items: [],
+    totalCents: 1000,
+    status: 'pronto',
+    reason: '',
+    createdAtMs: T0,
+  })
+
+  it('lists the phones at the atendimento, host first', () => {
+    const open = tab('a', { hostUid: 'h', state: 'mesa', table: 2 })
+    const sessions = [session('g', 'Bia', 'a'), session('h', 'Ana', 'a'), session('z', 'Outro', 'b')]
+    expect(tabNames(open, sessions, [])).toEqual(['Ana', 'Bia'])
+  })
+
+  it('keeps a name that only appears on an order, once per phone', () => {
+    const open = tab('a', { hostUid: 'h', state: 'mesa', table: 2 })
+    const sessions = [session('h', 'Ana', 'a')]
+    const orders = [order('1', 'h', 'Ana'), order('2', 'g', 'Bia'), order('3', 'g', 'Bia'), order('4', 'x', 'Fora', 'b')]
+    expect(tabNames(open, sessions, orders)).toEqual(['Ana', 'Bia'])
+  })
+
+  it('still names an atendimento after the phone scanned again and 24 hours passed', () => {
+    const closed = tab('a', { hostUid: 'h', state: 'fechado', table: 2 })
+    expect(tabNames(closed, [session('h', 'Ana', 'novo')], [order('1', 'h', 'Ana')])).toEqual(['Ana'])
+    expect(tabNames(closed, [], [])).toEqual([])
+  })
+
+  it('uses the names saved at closing over anything else', () => {
+    const closed = tab('a', { hostUid: 'h', state: 'fechado', table: 2, names: ['Ana', 'Bia'], paidWith: 'pix' })
+    expect(tabNames(closed, [session('h', 'Trocou', 'a')], [order('1', 'h', 'Outro')])).toEqual(['Ana', 'Bia'])
   })
 })

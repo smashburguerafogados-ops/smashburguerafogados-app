@@ -59,6 +59,7 @@ export function parseTab(id: string, data: Data): Tab {
     totalCents: whole(data.totalCents),
     closedAtMs: millis(data.closedAt),
     paidWith: text(data.paidWith),
+    names: Array.isArray(data.names) ? data.names.filter((name): name is string => typeof name === 'string' && name !== '') : [],
   }
 }
 

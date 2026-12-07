@@ -22,7 +22,7 @@ import {
   writeBatch,
   type Firestore,
 } from 'firebase/firestore'
-import { afterAll, beforeAll, beforeEach, describe, it } from 'vitest'
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 
 const TOKEN = 'qr-token-0123456789abcdef'
 const ANON = { firebase: { sign_in_provider: 'anonymous' } }
@@ -385,6 +385,20 @@ describe('bill and closing', () => {
     await assertFails(
       setDoc(doc(db, 'faturamento', 'mesa_tab1'), { orderId: 'mesa_tab1', tabId: 'tab1', origem: 'mesa', totalCents: 9000, finalizedAtMs: 1 }),
     )
+  })
+
+  it('keeps names, table and payment on the closed atendimento, admin only', async () => {
+    await claimBatch(await scan('a1'), 'a1', 'tab1', 1)
+    const closed = { state: 'fechado', totalCents: 5000, closedAt: serverTimestamp(), paidWith: 'pix', names: ['Ana', 'Bia'] }
+    await assertFails(updateDoc(doc(anon('a1'), 'tabs', 'tab1'), { names: ['Ana'] }))
+    const db = admin()
+    const batch = writeBatch(db)
+    batch.update(doc(db, 'tabs', 'tab1'), closed)
+    batch.set(doc(db, 'tables', '1'), { number: 1, tabId: '', seatedAt: serverTimestamp() })
+    batch.set(doc(db, 'faturamento', 'mesa_tab1'), { orderId: 'mesa_tab1', tabId: 'tab1', origem: 'mesa', totalCents: 5000, finalizedAtMs: Date.now() })
+    await assertSucceeds(batch.commit())
+    const saved = (await getDoc(doc(db, 'tabs', 'tab1'))).data()
+    expect(saved).toMatchObject({ table: 1, paidWith: 'pix', names: ['Ana', 'Bia'], state: 'fechado' })
   })
 
   it('refuses a faturamento amount that differs from the closed total', async () => {
