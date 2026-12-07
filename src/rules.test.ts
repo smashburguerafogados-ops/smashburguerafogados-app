@@ -56,7 +56,7 @@ describe('firestore.rules', () => {
     const reads = orders.match(/allow read:.*;/g) ?? []
     expect(reads).toEqual([
       'allow read: if isAdmin();',
-      'allow read: if request.auth != null && resource.data.customerId == request.auth.uid;',
+      'allow read: if fullLogin() && resource.data.customerId == request.auth.uid;',
     ])
     expect(reads[0]).not.toContain('resource.data')
     expect(orders).toContain('allow create: if orderCreate();')
@@ -73,7 +73,7 @@ describe('firestore.rules', () => {
     const blocked = block('blocked')
     expect(blocked.match(/allow [a-z, ]+:.*;/g)).toEqual([
       'allow read: if isAdmin();',
-      'allow get: if request.auth != null;',
+      'allow get: if fullLogin();',
       'allow write: if isAdmin();',
     ])
     expect(blocked).not.toContain('||')
@@ -100,7 +100,7 @@ describe('firestore.rules', () => {
   it('lets an admin list customers on its own rule', () => {
     const users = block('users')
     const reads = users.match(/allow read:.*;/g) ?? []
-    expect(reads).toEqual(['allow read: if isAdmin();', 'allow read: if signedInAs(userId);'])
+    expect(reads).toEqual(['allow read: if isAdmin();', 'allow read: if customerAs(userId);'])
     expect(reads[0]).not.toContain('resource.data')
     expect(users).not.toContain('allow read: if isAdmin() ||')
   })
@@ -126,10 +126,89 @@ describe('firestore.rules', () => {
     const revenue = block('faturamento')
     expect(revenue).toContain('allow read: if isAdmin();')
     expect(revenue).toContain('allow create: if revenueCreate(orderId);')
+    expect(revenue).toContain('allow create: if tableRevenueCreate(orderId);')
     expect(revenue).toContain('allow update, delete: if false;')
     expect(rules).toContain("order.status == 'finalizado'")
     expect(rules).toContain('data.totalCents == order.totalCents')
     expect(rules).toContain('order.customerId == request.auth.uid')
+  })
+
+  it('keeps anonymous table logins out of every delivery rule', () => {
+    expect(rules).toContain("request.auth.token.firebase.sign_in_provider != 'anonymous'")
+    const users = block('users')
+    expect(users).not.toContain('signedInAs(')
+    expect(users.match(/customerAs\(userId\)/g)?.length).toBe(4)
+    const orderRule = rules.slice(rules.indexOf('function orderCreate()'), rules.indexOf('function customerFinishes()'))
+    expect(orderRule).toContain('return fullLogin()')
+    const finishes = rules.slice(rules.indexOf('function customerFinishes()'), rules.indexOf('match /orders/'))
+    expect(finishes).toContain('return fullLogin()')
+    const dismissals = block('raffleDismissals')
+    expect(dismissals).not.toContain('request.auth != null')
+    expect(dismissals.match(/fullLogin\(\)/g)?.length).toBe(2)
+    const revenue = rules.slice(rules.indexOf('function revenueCreate('), rules.indexOf('function tableRevenueCreate('))
+    expect(revenue).toContain('(fullLogin() && order.customerId == request.auth.uid)')
+  })
+
+  it('keeps the QR token admin-only and the open table count public', () => {
+    const config = block('tableConfig')
+    expect(config).toContain("allow read: if configId == 'salon';")
+    expect(config).toContain("allow read: if configId == 'access' && isAdmin();")
+    expect(config).not.toMatch(/allow write: if configId == '[a-z]+';/)
+    expect(config.match(/allow write: if configId == '(salon|access)' && isAdmin\(\)/g)?.length).toBe(2)
+  })
+
+  it('times table sessions by the server clock, 30 minutes from the scan', () => {
+    const session = rules.slice(rules.indexOf('function sessionWrite('), rules.indexOf('match /tableSessions/'))
+    expect(session).toContain('data.token == tableToken()')
+    expect(session).toContain('data.startedAt == request.time')
+    expect(session).toContain("request.time < resource.data.startedAt + duration.value(30, 'm')")
+    expect(rules).toContain("request.time < session.startedAt + duration.value(30, 'm')")
+    const sessions = block('tableSessions')
+    expect(sessions).toContain('allow read: if signedInAs(uid);')
+    expect(sessions).toContain('allow create, update: if sessionWrite(uid);')
+  })
+
+  it('creates table orders only with a live session, open shop and own atendimento', () => {
+    const create = rules.slice(rules.indexOf('function tableOrderCreate()'), rules.indexOf('function tableOrderCancel()'))
+    expect(create).toContain('liveSession(session)')
+    expect(create).toContain('data.tabId == session.tabId')
+    expect(create).toContain('data.customerId == request.auth.uid')
+    expect(create).toContain("data.status == 'enviado'")
+    expect(create).toContain('shopIsOpen()')
+    const cancel = rules.slice(rules.indexOf('function tableOrderCancel()'), rules.indexOf('function tableOrderAdmin()'))
+    expect(cancel).toContain("resource.data.status == 'enviado'")
+    expect(cancel).toContain("request.resource.data.status == 'cancelado'")
+    const accept = rules.slice(rules.indexOf('function tableOrderAdmin()'), rules.indexOf('match /tableOrders/'))
+    expect(accept).toContain("get(tabPath(resource.data.tabId)).data.state == 'mesa'")
+    const orders = block('tableOrders')
+    expect(orders.match(/allow read:.*;/g)).toEqual([
+      'allow read: if isAdmin();',
+      'allow read: if request.auth != null && resource.data.customerId == request.auth.uid;',
+      'allow read: if tabMember(resource.data.tabId);',
+    ])
+  })
+
+  it('frees a table only when its atendimento closed or never ordered in 30 minutes', () => {
+    const free = rules.slice(rules.indexOf('function tableFree()'), rules.indexOf('function tableClaim('))
+    expect(free).toContain("data.state == 'fechado'")
+    expect(free).toContain('data.ordered == false')
+    expect(free).toContain("request.time > resource.data.seatedAt + duration.value(30, 'm')")
+    const claim = rules.slice(rules.indexOf('function tableClaim('), rules.indexOf('match /tables/'))
+    expect(claim).toContain('data.number <= openTables()')
+    expect(claim).toContain('tableFree()')
+    expect(block('tables')).toContain('allow create, update: if isAdmin() || tableClaim(number);')
+    const codes = block('tabCodes')
+    expect(codes).toContain("request.resource.data.code.matches('[0-9]{4}')")
+    expect(codes).toContain('allow update: if false;')
+  })
+
+  it('records a closed table in faturamento once, by the admin, with origem mesa', () => {
+    const revenue = rules.slice(rules.indexOf('function tableRevenueCreate('), rules.indexOf('match /faturamento/'))
+    expect(revenue).toContain('isAdmin()')
+    expect(revenue).toContain("data.origem == 'mesa'")
+    expect(revenue).toContain("revenueId == 'mesa_' + data.tabId")
+    expect(revenue).toContain('data.totalCents == tab.totalCents')
+    expect(revenue).toContain("tab.state == 'fechado'")
   })
 
   it('still denies everything else', () => {

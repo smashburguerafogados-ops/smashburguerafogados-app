@@ -1,0 +1,113 @@
+name: App de mesa (Firebase Hosting)
+
+# Builds the table app (pedido na mesa) and checks firestore.rules on the
+# Firestore emulator. The deploy runs only on main and only once the
+# FIREBASE_SERVICE_ACCOUNT_MESA secret exists; without it the job is skipped
+# with a notice, so CI stays green. The site id comes from the MESA_SITE_ID
+# repository variable (default smashburguerafogados-mesa).
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mesa-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: emulator/package-lock.json
+
+      - name: Rules on the emulator
+        working-directory: emulator
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run build:mesa
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist-mesa
+          path: dist-mesa
+          retention-days: 7
+
+  deploy:
+    needs: [rules, build]
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      HAS_KEY: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MESA != '' }}
+      SITE_ID: ${{ vars.MESA_SITE_ID || 'smashburguerafogados-mesa' }}
+    steps:
+      - name: No deploy key yet
+        if: env.HAS_KEY != 'true'
+        run: echo "::notice::FIREBASE_SERVICE_ACCOUNT_MESA ainda não existe. Deploy do app de mesa pulado."
+
+      - name: Checkout
+        if: env.HAS_KEY == 'true'
+        uses: actions/checkout@v4
+
+      - name: Download build
+        if: env.HAS_KEY == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: dist-mesa
+          path: dist-mesa
+
+      - name: Point the mesa target at the site
+        if: env.HAS_KEY == 'true'
+        run: |
+          node -e "
+            const fs = require('fs');
+            const rc = JSON.parse(fs.readFileSync('.firebaserc', 'utf8'));
+            rc.targets['smashburguerafogados-ae50a'].hosting.mesa = [process.env.SITE_ID];
+            fs.writeFileSync('.firebaserc', JSON.stringify(rc, null, 2));
+          "
+
+      - name: Deploy to Firebase Hosting
+        if: env.HAS_KEY == 'true'
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          firebaseServiceAccount: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_MESA }}
+          projectId: smashburguerafogados-ae50a
+          channelId: live
+          target: mesa

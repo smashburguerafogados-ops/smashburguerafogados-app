@@ -6,6 +6,9 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
+    "dev:mesa": "vite --config vite.mesa.config.ts",
+    "build:mesa": "tsc --noEmit && vite build --config vite.mesa.config.ts",
+    "test:rules": "cd emulator && npm install --no-audit --no-fund && npm test",
     "preview": "vite preview",
     "test": "vitest run",
     "check:identity": "node --experimental-strip-types scripts/identity-check.ts",

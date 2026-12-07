@@ -1,0 +1,178 @@
+import { describe, expect, it } from 'vitest'
+import {
+  SESSION_MS,
+  SEAT_GRACE_MS,
+  freeTables,
+  housekeeping,
+  makeJoinCode,
+  makeToken,
+  pendingBills,
+  queue,
+  queuePosition,
+  scanUrl,
+  seatings,
+  sessionLeftMs,
+  sessionLive,
+  tabTotal,
+  tableForNewcomer,
+  tableLost,
+  type Tab,
+  type TableOrder,
+  type TableSlot,
+} from './logic'
+
+const T0 = Date.UTC(2026, 11, 3, 22, 0)
+const MIN = 60_000
+
+function tab(id: string, extra: Partial<Tab> = {}): Tab {
+  return {
+    id,
+    hostUid: `host-${id}`,
+    table: 0,
+    state: 'fila',
+    openedAtMs: T0,
+    seatedAtMs: null,
+    ordered: false,
+    billRequested: false,
+    billRequestedAtMs: null,
+    billAck: false,
+    totalCents: 0,
+    closedAtMs: null,
+    paidWith: '',
+    ...extra,
+  }
+}
+
+function seated(id: string, table: number, extra: Partial<Tab> = {}): Tab {
+  return tab(id, { state: 'mesa', table, seatedAtMs: T0, ...extra })
+}
+
+function slot(number: number, tabId: string, seatedAtMs = T0): TableSlot {
+  return { number, tabId, seatedAtMs }
+}
+
+function order(id: string, status: TableOrder['status'], totalCents: number): TableOrder {
+  return { id, tabId: 't', customerId: 'c', customerName: 'Ana', items: [], totalCents, status, reason: '', createdAtMs: T0 }
+}
+
+describe('session of 30 minutes from the scan', () => {
+  it('is live until 30 minutes after the server start and not a moment later', () => {
+    const session = { startedAtMs: T0 }
+    expect(sessionLive(session, T0)).toBe(true)
+    expect(sessionLive(session, T0 + SESSION_MS - 1)).toBe(true)
+    expect(sessionLive(session, T0 + SESSION_MS)).toBe(false)
+    expect(sessionLeftMs(session, T0 + 25 * MIN)).toBe(5 * MIN)
+    expect(sessionLeftMs(session, T0 + 40 * MIN)).toBe(0)
+    expect(sessionLeftMs(session, T0 - 5000)).toBe(SESSION_MS)
+  })
+
+  it('has no time before the server answered the scan', () => {
+    expect(sessionLive({ startedAtMs: null }, T0)).toBe(false)
+    expect(sessionLive(null, T0)).toBe(false)
+  })
+})
+
+describe('free tables', () => {
+  it('gives the lowest open table nobody holds', () => {
+    const tabs = [seated('a', 1)]
+    expect(freeTables(3, [slot(1, 'a')], tabs, T0 + MIN)).toEqual([2, 3])
+    expect(tableForNewcomer(3, [slot(1, 'a')], tabs, T0 + MIN)).toBe(2)
+  })
+
+  it('never offers a table above the open count', () => {
+    expect(freeTables(0, [], [], T0)).toEqual([])
+    expect(freeTables(2, [], [], T0)).toEqual([1, 2])
+  })
+
+  it('frees a table whose atendimento closed', () => {
+    const tabs = [seated('a', 1, { state: 'fechado' })]
+    expect(freeTables(1, [slot(1, 'a')], tabs, T0 + MIN)).toEqual([1])
+  })
+
+  it('frees an unused table 30 minutes after sitting, and keeps one that ordered', () => {
+    const tabs = [seated('a', 1), seated('b', 2, { ordered: true })]
+    const slots = [slot(1, 'a'), slot(2, 'b')]
+    expect(freeTables(2, slots, tabs, T0 + 29 * MIN)).toEqual([])
+    expect(freeTables(2, slots, tabs, T0 + 31 * MIN)).toEqual([1])
+  })
+
+  it('treats a table pointing at an atendimento not loaded yet as taken', () => {
+    expect(freeTables(1, [slot(1, 'ghost')], [], T0)).toEqual([])
+  })
+})
+
+describe('queue', () => {
+  it('serves first come, first served', () => {
+    const tabs = [tab('late', { openedAtMs: T0 + 5 * MIN }), tab('early', { openedAtMs: T0 + MIN })]
+    expect(queue(tabs, T0 + 6 * MIN).map((entry) => entry.id)).toEqual(['early', 'late'])
+    expect(queuePosition(tabs, 'late', T0 + 6 * MIN)).toBe(2)
+  })
+
+  it('makes a newcomer wait while anyone is in line, even with a free table', () => {
+    expect(tableForNewcomer(2, [], [tab('w')], T0 + MIN)).toBeNull()
+  })
+
+  it('drops a waiter who neither ordered nor came back in 30 minutes, keeps one who ordered', () => {
+    const tabs = [tab('idle'), tab('hungry', { ordered: true })]
+    expect(queue(tabs, T0 + 31 * MIN).map((entry) => entry.id)).toEqual(['hungry'])
+  })
+
+  it('moves the line onto free tables in order', () => {
+    const tabs = [seated('a', 1, { ordered: true }), tab('w1', { openedAtMs: T0 + MIN }), tab('w2', { openedAtMs: T0 + 2 * MIN })]
+    const moves = seatings(3, [slot(1, 'a')], tabs, T0 + 3 * MIN)
+    expect(moves.map((move) => [move.tab.id, move.table])).toEqual([
+      ['w1', 2],
+      ['w2', 3],
+    ])
+  })
+})
+
+describe('housekeeping done by the admin panel', () => {
+  it('releases an unused table and seats the first in line there', () => {
+    const tabs = [seated('idle', 1), tab('w1', { openedAtMs: T0 + 10 * MIN, ordered: true })]
+    const plan = housekeeping(1, [slot(1, 'idle')], tabs, T0 + 31 * MIN)
+    expect(plan.expire.map((entry) => entry.id)).toEqual(['idle'])
+    expect(plan.seat.map((move) => [move.tab.id, move.table])).toEqual([['w1', 1]])
+  })
+
+  it('leaves busy tables and live waiters alone', () => {
+    const tabs = [seated('busy', 1, { ordered: true }), tab('w1', { openedAtMs: T0 + 20 * MIN })]
+    const plan = housekeeping(1, [slot(1, 'busy')], tabs, T0 + 31 * MIN)
+    expect(plan.expire).toEqual([])
+    expect(plan.seat).toEqual([])
+  })
+
+  it('does not expire a table seated a moment ago while listeners catch up', () => {
+    const fresh = seated('fresh', 2, { seatedAtMs: T0 })
+    expect(tableLost(fresh, [], T0 + SEAT_GRACE_MS - 1)).toBe(false)
+    expect(tableLost(fresh, [], T0 + SEAT_GRACE_MS + 1)).toBe(true)
+    expect(housekeeping(2, [], [fresh], T0 + 1000).expire).toEqual([])
+  })
+})
+
+describe('bill', () => {
+  it('counts only accepted orders', () => {
+    const orders = [order('1', 'preparo', 2500), order('2', 'pronto', 1000), order('3', 'enviado', 900), order('4', 'cancelado', 700), order('5', 'recusado', 500)]
+    expect(tabTotal(orders)).toBe(3500)
+  })
+
+  it('rings for a bill until the admin handles it or closes the table', () => {
+    const tabs = [seated('a', 1, { billRequested: true }), seated('b', 2, { billRequested: true, billAck: true }), seated('c', 3, { billRequested: true, state: 'fechado' })]
+    expect(pendingBills(tabs).map((entry) => entry.id)).toEqual(['a'])
+  })
+})
+
+describe('codes and QR', () => {
+  it('makes a 4-digit join code', () => {
+    expect(makeJoinCode(() => 0)).toBe('0000')
+    expect(makeJoinCode(() => 0.0421)).toBe('0421')
+    expect(makeJoinCode(() => 0.99999)).toBe('9999')
+  })
+
+  it('makes a 24-character token and a scan address with it', () => {
+    const token = makeToken(new Uint8Array(24).fill(7))
+    expect(token).toHaveLength(24)
+    expect(makeToken()).not.toBe(makeToken())
+    expect(scanUrl('https://smashburguerafogados-mesa.web.app/', token)).toBe(`https://smashburguerafogados-mesa.web.app/?t=${token}`)
+  })
+})

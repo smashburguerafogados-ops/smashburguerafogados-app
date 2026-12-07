@@ -74,12 +74,55 @@ rules_version = '2';
 // Each day is { open: bool, from: minutes, to: minutes } with the day keys
 // mon, tue, wed, thu, fri, sat, sun. The manual Online switch is only checked
 // by the app, not here.
+// Anonymous logins exist only for the table app (pedido na mesa). fullLogin()
+// keeps them out of every delivery rule: users, orders, raffleDismissals,
+// blocked and the customer's own faturamento record.
+//
+// Table app (separate site, same project):
+// tableConfig/salon { openTables } is public; only an admin sets how many
+// tables are open. tableConfig/access { token } is the token printed in the
+// salon QR Code. Only an admin reads or rotates it; rotating it ends every
+// table session at once.
+// tableSessions/{uid} is one phone: { name, token, startedAt, tabId, joinCode }.
+// Every scan writes startedAt == request.time with the QR token, so the 30
+// minutes run on the server clock. Other writes keep startedAt and only work
+// inside those 30 minutes. tabId is the phone's atendimento: empty, the one
+// it already had, one it hosts, or one it joined with the table code.
+// tabs/{tabId} is one atendimento (one bill): state 'fila' (waiting, table 0),
+// 'mesa' (seated) or 'fechado'. Signed-in people read it to find free tables
+// and the order of the queue. The host creates it with a live session. A
+// member marks it ordered, asks for the bill, and the host seats it from the
+// queue onto a free table. Everything else (closing, totals) is the admin.
+// tabCodes/{tabId} is the 4-digit code that lets others join the table. Only
+// the host, the members and the admin read it.
+// tables/{number} points at the atendimento seated there. A table can be taken
+// when it has none, when that atendimento is closed, or when it never ordered
+// and was seated more than 30 minutes ago (released lazily by whoever takes
+// it). The queue order and "lowest free number" are kept by the apps; the
+// rules keep one atendimento per table and only open tables.
+// tableOrders: a member with a live session creates an order for their own
+// atendimento with status 'enviado' while the shop is open. They read their
+// own orders and those of their atendimento, and may cancel their own while
+// it is still 'enviado'. The admin accepts ('preparo') and marks ready
+// ('pronto') only once the atendimento is seated.
+// faturamento/mesa_{tabId} is written by the admin when an atendimento closes,
+// for the total saved on the closed atendimento.
+//
 // connection_tests is locked. Everything else is denied.
 
 service cloud.firestore {
   match /databases/{database}/documents {
     function signedInAs(userId) {
       return request.auth != null && request.auth.uid == userId;
+    }
+
+    function fullLogin() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+
+    function customerAs(userId) {
+      return fullLogin() && request.auth.uid == userId;
     }
 
     function isAdmin() {
@@ -136,12 +179,12 @@ service cloud.firestore {
 
     match /users/{userId} {
       allow read: if isAdmin();
-      allow read: if signedInAs(userId);
-      allow create: if signedInAs(userId) && customerCreate(userId);
-      allow update: if signedInAs(userId)
+      allow read: if customerAs(userId);
+      allow create: if customerAs(userId) && customerCreate(userId);
+      allow update: if customerAs(userId)
         && request.resource.data.uid == resource.data.uid
         && request.resource.data.role == resource.data.role;
-      allow delete: if signedInAs(userId);
+      allow delete: if customerAs(userId);
     }
 
     match /categories/{categoryId} {
@@ -195,7 +238,7 @@ service cloud.firestore {
 
     function orderCreate() {
       let data = request.resource.data;
-      return request.auth != null
+      return fullLogin()
         && data.customerId == request.auth.uid
         && data.status == 'novo'
         && data.reason == ''
@@ -214,7 +257,7 @@ service cloud.firestore {
     }
 
     function customerFinishes() {
-      return request.auth != null
+      return fullLogin()
         && resource.data.customerId == request.auth.uid
         && resource.data.status == 'enviado'
         && request.resource.data.status == 'finalizado'
@@ -223,7 +266,7 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow read: if isAdmin();
-      allow read: if request.auth != null && resource.data.customerId == request.auth.uid;
+      allow read: if fullLogin() && resource.data.customerId == request.auth.uid;
       allow create: if orderCreate();
       allow update: if isAdmin() || customerFinishes();
       allow delete: if isAdmin();
@@ -238,8 +281,8 @@ service cloud.firestore {
 
     match /raffleDismissals/{dismissalId} {
       allow read: if isAdmin();
-      allow read: if request.auth != null && resource.data.customerId == request.auth.uid;
-      allow create: if request.auth != null
+      allow read: if fullLogin() && resource.data.customerId == request.auth.uid;
+      allow create: if fullLogin()
         && request.resource.data.customerId == request.auth.uid
         && request.resource.data.day is string
         && dismissalId == request.auth.uid + '_' + request.resource.data.day;
@@ -255,19 +298,276 @@ service cloud.firestore {
         && data.totalCents > 0
         && data.finalizedAtMs is int
         && order.status == 'finalizado'
-        && (isAdmin() || (request.auth != null && order.customerId == request.auth.uid));
+        && (isAdmin() || (fullLogin() && order.customerId == request.auth.uid));
+    }
+
+    function tableRevenueCreate(revenueId) {
+      let data = request.resource.data;
+      let tab = getAfter(tabPath(data.tabId)).data;
+      return isAdmin()
+        && data.keys().hasOnly(['orderId', 'tabId', 'origem', 'totalCents', 'finalizedAtMs'])
+        && data.origem == 'mesa'
+        && data.tabId is string
+        && revenueId == 'mesa_' + data.tabId
+        && data.orderId == revenueId
+        && data.totalCents is int
+        && data.totalCents > 0
+        && data.totalCents == tab.totalCents
+        && data.finalizedAtMs is int
+        && tab.state == 'fechado';
     }
 
     match /faturamento/{orderId} {
       allow read: if isAdmin();
       allow create: if revenueCreate(orderId);
+      allow create: if tableRevenueCreate(orderId);
       allow update, delete: if false;
     }
 
     match /blocked/{phone} {
       allow read: if isAdmin();
-      allow get: if request.auth != null;
+      allow get: if fullLogin();
       allow write: if isAdmin();
+    }
+
+    function tablePath(number) {
+      return /databases/$(database)/documents/tables/$(number);
+    }
+
+    function tabPath(tabId) {
+      return /databases/$(database)/documents/tabs/$(tabId);
+    }
+
+    function sessionPath(uid) {
+      return /databases/$(database)/documents/tableSessions/$(uid);
+    }
+
+    function tableToken() {
+      return get(/databases/$(database)/documents/tableConfig/access).data.token;
+    }
+
+    function openTables() {
+      return exists(/databases/$(database)/documents/tableConfig/salon)
+        ? get(/databases/$(database)/documents/tableConfig/salon).data.get('openTables', 0)
+        : 0;
+    }
+
+    function liveSession(session) {
+      return session.token == tableToken()
+        && request.time < session.startedAt + duration.value(30, 'm');
+    }
+
+    function tabMember(tabId) {
+      return request.auth != null
+        && get(sessionPath(request.auth.uid)).data.tabId == tabId;
+    }
+
+    match /tableConfig/{configId} {
+      allow read: if configId == 'salon';
+      allow read: if configId == 'access' && isAdmin();
+      allow write: if configId == 'salon' && isAdmin()
+        && request.resource.data.keys().hasOnly(['openTables'])
+        && request.resource.data.openTables is int
+        && request.resource.data.openTables >= 0
+        && request.resource.data.openTables <= 60;
+      allow write: if configId == 'access' && isAdmin()
+        && request.resource.data.keys().hasOnly(['token'])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() >= 16;
+    }
+
+    function sessionTab(data) {
+      return data.tabId == ''
+        || (resource != null && resource.data.tabId == data.tabId)
+        || getAfter(tabPath(data.tabId)).data.hostUid == request.auth.uid
+        || (data.joinCode.size() > 0
+          && get(/databases/$(database)/documents/tabCodes/$(data.tabId)).data.code == data.joinCode
+          && get(tabPath(data.tabId)).data.state != 'fechado');
+    }
+
+    function sessionWrite(uid) {
+      let data = request.resource.data;
+      return signedInAs(uid)
+        && data.keys().hasOnly(['name', 'token', 'startedAt', 'tabId', 'joinCode'])
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 40
+        && data.tabId is string
+        && data.joinCode is string
+        && data.token == tableToken()
+        && (data.startedAt == request.time
+          || (resource != null
+            && data.startedAt == resource.data.startedAt
+            && request.time < resource.data.startedAt + duration.value(30, 'm')))
+        && sessionTab(data);
+    }
+
+    match /tableSessions/{uid} {
+      allow read: if isAdmin();
+      allow read: if signedInAs(uid);
+      allow create, update: if sessionWrite(uid);
+      allow delete: if isAdmin();
+    }
+
+    function tabCreate(tabId) {
+      let data = request.resource.data;
+      let session = getAfter(sessionPath(request.auth.uid)).data;
+      return request.auth != null
+        && data.keys().hasOnly(['hostUid', 'table', 'state', 'openedAt', 'seatedAt', 'ordered',
+          'billRequested', 'billRequestedAt', 'billAck', 'totalCents', 'closedAt', 'paidWith'])
+        && data.hostUid == request.auth.uid
+        && session.tabId == tabId
+        && liveSession(session)
+        && data.openedAt == request.time
+        && data.ordered == false
+        && data.billRequested == false
+        && data.billRequestedAt == null
+        && data.billAck == false
+        && data.totalCents == 0
+        && data.closedAt == null
+        && data.paidWith == ''
+        && ((data.state == 'fila' && data.table == 0 && data.seatedAt == null)
+          || (data.state == 'mesa'
+            && data.table is int
+            && data.seatedAt == request.time
+            && getAfter(tablePath(string(data.table))).data.tabId == tabId));
+    }
+
+    function tabSeat(tabId) {
+      let data = request.resource.data;
+      return request.auth != null
+        && resource.data.hostUid == request.auth.uid
+        && resource.data.state == 'fila'
+        && data.diff(resource.data).affectedKeys().hasOnly(['state', 'table', 'seatedAt'])
+        && data.state == 'mesa'
+        && data.table is int
+        && data.table > 0
+        && data.seatedAt == request.time
+        && getAfter(tablePath(string(data.table))).data.tabId == tabId;
+    }
+
+    function tabOrdered(tabId) {
+      let data = request.resource.data;
+      return resource.data.state != 'fechado'
+        && data.diff(resource.data).affectedKeys().hasOnly(['ordered'])
+        && data.ordered == true
+        && tabMember(tabId)
+        && liveSession(get(sessionPath(request.auth.uid)).data);
+    }
+
+    function tabBill(tabId) {
+      let data = request.resource.data;
+      return resource.data.state != 'fechado'
+        && data.diff(resource.data).affectedKeys().hasOnly(['billRequested', 'billRequestedAt', 'billAck'])
+        && data.billRequested == true
+        && data.billRequestedAt == request.time
+        && data.billAck == false
+        && tabMember(tabId);
+    }
+
+    match /tabs/{tabId} {
+      allow read: if request.auth != null;
+      allow create: if tabCreate(tabId);
+      allow update: if isAdmin() || tabSeat(tabId) || tabOrdered(tabId) || tabBill(tabId);
+      allow delete: if isAdmin();
+    }
+
+    match /tabCodes/{tabId} {
+      allow read: if isAdmin();
+      allow read: if request.auth != null && resource.data.hostUid == request.auth.uid;
+      allow read: if tabMember(tabId);
+      allow create: if request.auth != null
+        && request.resource.data.keys().hasOnly(['code', 'hostUid'])
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.code is string
+        && request.resource.data.code.matches('[0-9]{4}')
+        && !exists(tabPath(tabId))
+        && getAfter(tabPath(tabId)).data.hostUid == request.auth.uid;
+      allow update: if false;
+      allow delete: if isAdmin();
+    }
+
+    function tableFree() {
+      return resource == null
+        || resource.data.tabId == ''
+        || get(tabPath(resource.data.tabId)).data.state == 'fechado'
+        || (get(tabPath(resource.data.tabId)).data.ordered == false
+          && request.time > resource.data.seatedAt + duration.value(30, 'm'));
+    }
+
+    function tableClaim(number) {
+      let data = request.resource.data;
+      let tab = getAfter(tabPath(data.tabId)).data;
+      return request.auth != null
+        && data.keys().hasOnly(['number', 'tabId', 'seatedAt'])
+        && data.number == int(number)
+        && data.number >= 1
+        && data.number <= openTables()
+        && data.seatedAt == request.time
+        && tab.hostUid == request.auth.uid
+        && tab.state == 'mesa'
+        && tab.table == data.number
+        && tableFree();
+    }
+
+    match /tables/{number} {
+      allow read: if request.auth != null;
+      allow create, update: if isAdmin() || tableClaim(number);
+      allow delete: if isAdmin();
+    }
+
+    function tableOrderCreate() {
+      let data = request.resource.data;
+      let session = get(sessionPath(request.auth.uid)).data;
+      return request.auth != null
+        && data.keys().hasOnly(['tabId', 'customerId', 'customerName', 'items', 'totalCents',
+          'status', 'reason', 'createdAt', 'createdAtMs', 'updatedAt'])
+        && data.customerId == request.auth.uid
+        && data.tabId is string
+        && data.tabId != ''
+        && data.tabId == session.tabId
+        && liveSession(session)
+        && get(tabPath(data.tabId)).data.state != 'fechado'
+        && data.status == 'enviado'
+        && data.reason == ''
+        && data.customerName is string
+        && data.customerName.size() > 0
+        && data.customerName.size() <= 40
+        && data.items is list
+        && data.items.size() > 0
+        && data.items.size() <= 50
+        && data.totalCents is int
+        && data.totalCents > 0
+        && data.createdAtMs is int
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && shopIsOpen();
+    }
+
+    function tableOrderCancel() {
+      return request.auth != null
+        && resource.data.customerId == request.auth.uid
+        && resource.data.status == 'enviado'
+        && request.resource.data.status == 'cancelado'
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    function tableOrderAdmin() {
+      let next = request.resource.data.status;
+      return isAdmin()
+        && (next == resource.data.status
+          || !(next in ['preparo', 'pronto'])
+          || get(tabPath(resource.data.tabId)).data.state == 'mesa');
+    }
+
+    match /tableOrders/{orderId} {
+      allow read: if isAdmin();
+      allow read: if request.auth != null && resource.data.customerId == request.auth.uid;
+      allow read: if tabMember(resource.data.tabId);
+      allow create: if tableOrderCreate();
+      allow update: if tableOrderAdmin() || tableOrderCancel();
+      allow delete: if isAdmin();
     }
 
     match /blockedNotes/{phone} {
