@@ -549,6 +549,8 @@ service cloud.firestore {
       allow read: if tabMember(tabId);
       allow get: if request.auth != null && resource.data.table > 0
         && get(/databases/$(database)/documents/tables/$(string(resource.data.table))).data.tabId == tabId;
+      // A new queue tab is written in the same batch as the session, so the phone can start listening before it exists.
+      allow get: if request.auth != null && resource == null;
       allow create: if tabCreate(tabId);
       allow update: if isAdmin() || tabSeat(tabId) || tabOrdered(tabId) || tabBill(tabId) || tabLeave();
       allow delete: if isAdmin();
