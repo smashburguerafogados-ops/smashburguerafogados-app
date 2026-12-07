@@ -106,14 +106,29 @@
   z-index: 20;
   display: flex;
   gap: 8px;
-  padding: 10px max(14px, env(safe-area-inset-right, 0px)) calc(10px + var(--safe-bottom))
-    max(14px, env(safe-area-inset-left, 0px));
+  padding: 10px max(14px, env(safe-area-inset-right, 0px), calc((100% - 680px) / 2 + 14px))
+    calc(10px + var(--safe-bottom))
+    max(14px, env(safe-area-inset-left, 0px), calc((100% - 680px) / 2 + 14px));
   background: linear-gradient(rgba(0, 0, 0, 0), #000 26%);
 }
 
 .mesa-bar .btn {
   flex: 1;
   min-height: 48px;
+}
+
+/* Text buttons get a full touch target. */
+.mesa-step .text-btn,
+.mesa-order .text-btn,
+.mesa-admin .text-btn {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
+
+.mesa-admin .text-btn {
+  justify-content: center;
+  min-width: 44px;
 }
 
 .mesa-orders {
@@ -184,8 +199,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 10px;
+  gap: 4px 10px;
+  margin-bottom: 6px;
 }
 
 .mesa-admin__bar h1 {
@@ -197,6 +212,28 @@
 
 .mesa-admin__bar .btn {
   width: auto;
+  min-height: 44px;
+  padding: 8px 14px;
+}
+
+.mesa-admin__signout {
+  margin-left: auto;
+}
+
+.mesa-admin__alerts {
+  display: flex;
+  flex: 1 0 100%;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+}
+
+.mesa-admin__alerts-hint {
+  flex: 1 1 140px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.3;
 }
 
 .mesa-admin__alarm {
@@ -222,14 +259,15 @@
 
 .mesa-admin__tabs {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  overflow-x: auto;
-  margin: 10px 0 14px;
+  margin: 8px 0 12px;
 }
 
 .mesa-admin__tabs button {
+  flex: 1 1 auto;
   min-height: 44px;
-  padding: 0 14px;
+  padding: 0 12px;
   border: 1px solid var(--line);
   background: transparent;
   color: var(--text);
@@ -291,7 +329,7 @@
 
 .mesa-admin__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 170px), 1fr));
   gap: 10px;
   margin: 0;
   padding: 0;
@@ -312,8 +350,23 @@
   background: transparent;
 }
 
+.mesa-admin__table {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .mesa-admin__table .muted {
   font-size: 0.85rem;
+}
+
+.mesa-admin__table .btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 8px;
+  box-sizing: border-box;
+  letter-spacing: 0.06em;
+  line-height: 1.25;
+  text-align: center;
 }
 
 .mesa-admin__badge {
@@ -332,6 +385,13 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+@media (min-width: 900px) {
+  .mesa-admin__orders {
+    grid-template-columns: repeat(auto-fill, minmax(440px, 1fr));
+    align-items: start;
+  }
 }
 
 .mesa-admin__list li {
