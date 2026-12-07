@@ -299,6 +299,7 @@ function Panel({ user }: PanelProps) {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [copied, setCopied] = useState(false)
+  const [qrOpen, setQrOpen] = useState(false)
   const working = useRef(false)
   const [since] = useState(() => Date.now() - ADMIN_WINDOW_MS)
 
@@ -454,6 +455,17 @@ function Panel({ user }: PanelProps) {
           >
             {alarm.enabled ? 'Alertas ativos' : 'Ativar alertas'}
           </button>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            aria-haspopup="dialog"
+            onClick={() => {
+              setCopied(false)
+              setQrOpen(true)
+            }}
+          >
+            QR do salão
+          </button>
           {!alarm.enabled && <p className="mesa-admin__alerts-hint">Liga som, vibração e tela acesa.</p>}
         </div>
       </header>
@@ -538,48 +550,6 @@ function Panel({ user }: PanelProps) {
               )
             })}
           </ul>
-          <div className="mesa-admin__qr">
-            <h2>QR Code do salão</h2>
-            {link ? (
-              <>
-                <p className="muted">Gere o QR Code com este endereço e imprima. Quem escaneia ganha 30 minutos para pedir.</p>
-                <p className="mesa-admin__link" data-testid="scan-link">
-                  {link}
-                </p>
-                <div className="actions">
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    onClick={() => {
-                      void navigator.clipboard?.writeText(link).then(() => setCopied(true))
-                    }}
-                  >
-                    {copied ? 'Copiado' : 'Copiar endereço'}
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn--ghost"
-                    disabled={busy === 'token'}
-                    onClick={() => {
-                      if (!window.confirm('Gerar um novo QR Code? O QR impresso para de funcionar e quem está no salão precisa escanear o novo.')) return
-                      void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')
-                    }}
-                  >
-                    Gerar novo QR Code
-                  </button>
-                </div>
-              </>
-            ) : (
-              <button
-                type="button"
-                className="btn"
-                disabled={busy === 'token'}
-                onClick={() => void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')}
-              >
-                Gerar QR Code
-              </button>
-            )}
-          </div>
         </section>
       )}
 
@@ -665,6 +635,56 @@ function Panel({ user }: PanelProps) {
         </section>
       )}
 
+      {qrOpen && (
+        <Overlay label="QR Code do salão" onClose={() => setQrOpen(false)} variant="popup" panelClass="qr">
+          <div className="mesa-admin__qr">
+            <p className="eyebrow">Salão</p>
+            <h2>QR Code do salão</h2>
+            {link ? (
+              <>
+                <p className="muted">Gere o QR Code com este endereço e imprima. Quem escaneia ganha 30 minutos para pedir.</p>
+                <p className="mesa-admin__link" data-testid="scan-link">
+                  {link}
+                </p>
+                <div className="actions">
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(link).then(() => setCopied(true))
+                    }}
+                  >
+                    {copied ? 'Copiado' : 'Copiar endereço'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--ghost"
+                    disabled={busy === 'token'}
+                    onClick={() => {
+                      if (!window.confirm('Gerar um novo QR Code? O QR impresso para de funcionar e quem está no salão precisa escanear o novo.')) return
+                      void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')
+                    }}
+                  >
+                    Gerar novo QR Code
+                  </button>
+                </div>
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn"
+                disabled={busy === 'token'}
+                onClick={() => void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')}
+              >
+                Gerar QR Code
+              </button>
+            )}
+            <button type="button" className="btn btn--ghost" onClick={() => setQrOpen(false)}>
+              Fechar
+            </button>
+          </div>
+        </Overlay>
+      )}
       {closing && (
         <CloseDialog
           tab={closing}
