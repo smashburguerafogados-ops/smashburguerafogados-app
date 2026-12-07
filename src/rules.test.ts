@@ -127,7 +127,12 @@ describe('firestore.rules', () => {
     expect(revenue).toContain('allow read: if isAdmin();')
     expect(revenue).toContain('allow create: if revenueCreate(orderId);')
     expect(revenue).toContain('allow create: if tableRevenueCreate(orderId);')
-    expect(revenue).toContain('allow update, delete: if false;')
+    expect(revenue).toContain('allow update: if false;')
+    expect(revenue).toContain('allow delete: if tableRevenueRefund(orderId);')
+    const refund = rules.slice(rules.indexOf('function tableRevenueRefund('), rules.indexOf('match /faturamento/'))
+    expect(refund).toContain('isAdmin()')
+    expect(refund).toContain("resource.data.get('origem', '') == 'mesa'")
+    expect(refund).toContain("getAfter(tabPath(resource.data.tabId)).data.state != 'fechado'")
     expect(rules).toContain("order.status == 'finalizado'")
     expect(rules).toContain('data.totalCents == order.totalCents')
     expect(rules).toContain('order.customerId == request.auth.uid')
@@ -151,10 +156,15 @@ describe('firestore.rules', () => {
 
   it('keeps the QR token admin-only and the open table count public', () => {
     const config = block('tableConfig')
-    expect(config).toContain("allow read: if configId == 'salon';")
-    expect(config).toContain("allow read: if configId == 'access' && isAdmin();")
+    expect(config).toContain("allow read: if configId == 'salon' || configId == 'status';")
+    expect(config).toContain("allow read: if (configId == 'access' || configId == 'prices') && isAdmin();")
     expect(config).not.toMatch(/allow write: if configId == '[a-z]+';/)
     expect(config.match(/allow write: if configId == '(salon|access)' && isAdmin\(\)/g)?.length).toBe(2)
+    expect(config).toContain("allow write: if configId == 'status' && statusWrite();")
+    expect(config).toContain("allow write: if configId == 'prices' && pricesWrite();")
+    for (const fn of ['statusWrite', 'pricesWrite']) {
+      expect(rules.slice(rules.indexOf(`function ${fn}()`), rules.indexOf('match /tableConfig/'))).toContain('isAdmin()')
+    }
   })
 
   it('times table sessions by the server clock, 30 minutes from the scan', () => {
@@ -175,6 +185,9 @@ describe('firestore.rules', () => {
     expect(create).toContain('data.customerId == request.auth.uid')
     expect(create).toContain("data.status == 'enviado'")
     expect(create).toContain('shopIsOpen()')
+    expect(create).toContain('salonOn()')
+    expect(create).toContain('cleanName(data.customerName)')
+    expect(create).toContain('orderLinesOk(data.items, data.totalCents)')
     const cancel = rules.slice(rules.indexOf('function tableOrderCancel()'), rules.indexOf('function tableOrderAdmin()'))
     expect(cancel).toContain("resource.data.status == 'enviado'")
     expect(cancel).toContain("request.resource.data.status == 'cancelado'")

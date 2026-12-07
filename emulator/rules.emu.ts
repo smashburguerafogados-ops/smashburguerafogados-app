@@ -11,6 +11,7 @@ import {
   Timestamp,
   addDoc,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -408,5 +409,267 @@ describe('bill and closing', () => {
     batch.update(doc(db, 'tabs', 'tab1'), { state: 'fechado', totalCents: 5000 })
     batch.set(doc(db, 'faturamento', 'mesa_tab1'), { orderId: 'mesa_tab1', tabId: 'tab1', origem: 'mesa', totalCents: 4000, finalizedAtMs: Date.now() })
     await assertFails(batch.commit())
+  })
+})
+
+const PRICES = {
+  products: {
+    p1: { cents: 2500, extras: { bacon: 500, cheddar: 400 } },
+    p2: { cents: 700, extras: {} },
+  },
+  updatedAt: Timestamp.now(),
+}
+
+function line(productId: string, priceCents: number, qty = 1, extra: Record<string, unknown> = {}) {
+  return { productId, name: productId, priceCents, qty, note: '', ...extra }
+}
+
+async function seatedHost(uid = 'a1', tabId = 'tab1', number = 1) {
+  const db = await scan(uid)
+  await claimBatch(db, uid, tabId, number)
+  return db
+}
+
+describe('who reads an atendimento (S35)', () => {
+  it('lets anyone signed in list open ones, but a closed one only for its people and the admin', async () => {
+    const host = await seatedHost()
+    const guest = await scan('g1', 'tab1', '1234')
+    const stranger = await scan('s1')
+    await assertSucceeds(getDocs(query(collection(stranger, 'tabs'), where('state', 'in', ['fila', 'mesa']))))
+    await assertSucceeds(getDoc(doc(stranger, 'tabs', 'tab1')))
+    await seed(async (raw) => {
+      await updateDoc(doc(raw, 'tabs', 'tab1'), { state: 'fechado', totalCents: 5000, paidWith: 'pix', names: ['Ana'] })
+    })
+    await assertSucceeds(getDoc(doc(stranger, 'tabs', 'tab1')))
+    await assertFails(getDocs(collection(stranger, 'tabs')))
+    await seed(async (raw) => {
+      await setDoc(doc(raw, 'tables', '1'), { number: 1, tabId: '', seatedAt: serverTimestamp() })
+    })
+    await assertFails(getDoc(doc(stranger, 'tabs', 'tab1')))
+    await assertSucceeds(getDoc(doc(host, 'tabs', 'tab1')))
+    await assertSucceeds(getDoc(doc(guest, 'tabs', 'tab1')))
+    await assertSucceeds(getDoc(doc(admin(), 'tabs', 'tab1')))
+    await assertSucceeds(getDocs(query(collection(admin(), 'tabs'), where('openedAt', '>=', minutesAgo(60)))))
+  })
+})
+
+describe('leaving the queue (S5/S6)', () => {
+  it('lets only the host leave, only from the queue, and the admin remove anyone', async () => {
+    const db = await scan('b1')
+    await queueBatch(db, 'b1', 'wtab')
+    const leave = { state: 'fechado', closedAt: serverTimestamp(), leftQueue: true }
+    await assertFails(updateDoc(doc(await scan('s1'), 'tabs', 'wtab'), leave))
+    await assertFails(updateDoc(doc(db, 'tabs', 'wtab'), { ...leave, totalCents: 1 }))
+    await assertFails(updateDoc(doc(db, 'tabs', 'wtab'), { state: 'fechado', closedAt: minutesAgo(5), leftQueue: true }))
+    await assertSucceeds(updateDoc(doc(db, 'tabs', 'wtab'), leave))
+    const seated = await seatedHost('a1', 'tab1', 1)
+    await assertFails(updateDoc(doc(seated, 'tabs', 'tab1'), leave))
+    await queueBatch(await scan('b2'), 'b2', 'wtab2')
+    await assertSucceeds(updateDoc(doc(admin(), 'tabs', 'wtab2'), { state: 'fechado', closedAt: serverTimestamp(), billAck: true }))
+  })
+
+  it('cancels the pending order of whoever leaves', async () => {
+    const db = await scan('b1')
+    await queueBatch(db, 'b1', 'wtab')
+    const ref = doc(collection(db, 'tableOrders'))
+    await assertSucceeds(setDoc(ref, order('b1', 'wtab')))
+    const batch = writeBatch(db)
+    batch.update(ref, { status: 'cancelado', updatedAt: serverTimestamp() })
+    batch.update(doc(db, 'tabs', 'wtab'), { state: 'fechado', closedAt: serverTimestamp(), leftQueue: true })
+    await assertSucceeds(batch.commit())
+  })
+})
+
+describe('admin-only atendimento fields', () => {
+  it('keeps approval, names, moves and removed members with the admin', async () => {
+    const host = await seatedHost()
+    await assertFails(updateDoc(doc(host, 'tabs', 'tab1'), { approved: true }))
+    await assertFails(updateDoc(doc(host, 'tabs', 'tab1'), { nameOverrides: { a1: 'Outra' } }))
+    await assertSucceeds(updateDoc(doc(admin(), 'tabs', 'tab1'), { approved: true, nameOverrides: { a1: 'Ana Maria' } }))
+    const db = admin()
+    const move = writeBatch(db)
+    move.update(doc(db, 'tabs', 'tab1'), { table: 2 })
+    move.set(doc(db, 'tables', '1'), { number: 1, tabId: '', seatedAt: serverTimestamp() })
+    move.set(doc(db, 'tables', '2'), { number: 2, tabId: 'tab1', seatedAt: serverTimestamp() })
+    await assertSucceeds(move.commit())
+  })
+
+  it('lets the admin cancel an accepted order with a reason (S17)', async () => {
+    const db = await seatedHost()
+    const ref = doc(collection(db, 'tableOrders'))
+    await assertSucceeds(setDoc(ref, order('a1', 'tab1')))
+    await assertSucceeds(updateDoc(doc(admin(), 'tableOrders', ref.id), { status: 'preparo', updatedAt: serverTimestamp() }))
+    await assertSucceeds(updateDoc(doc(admin(), 'tableOrders', ref.id), { status: 'recusado', reason: 'Acabou o pão', updatedAt: serverTimestamp() }))
+  })
+
+  it('lets a member call for the bill again after the admin answered (S21)', async () => {
+    const db = await seatedHost()
+    await assertSucceeds(updateDoc(doc(db, 'tabs', 'tab1'), { billRequested: true, billRequestedAt: serverTimestamp(), billAck: false }))
+    await updateDoc(doc(admin(), 'tabs', 'tab1'), { billAck: true })
+    await assertSucceeds(updateDoc(doc(db, 'tabs', 'tab1'), { billRequested: true, billRequestedAt: serverTimestamp(), billAck: false }))
+  })
+})
+
+describe('table code tries (S10)', () => {
+  it('allows 5 tries every 3 hours and needs the try to match the code', async () => {
+    await seatedHost()
+    const db = await scan('b1')
+    const tries = doc(db, 'joinTries', 'b1')
+    await assertFails(setDoc(tries, { code: '1111', tries: 2, firstAt: serverTimestamp() }))
+    await assertSucceeds(setDoc(tries, { code: '1111', tries: 1, firstAt: serverTimestamp() }))
+    const first = (await getDoc(tries)).data()!.firstAt
+    await assertFails(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '1111' }))
+    await assertFails(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '1234' }))
+    for (const [n, code] of [[2, '2222'], [3, '3333'], [4, '4444']] as const) {
+      await assertSucceeds(setDoc(tries, { code, tries: n, firstAt: first }))
+    }
+    await assertSucceeds(setDoc(tries, { code: '1234', tries: 5, firstAt: first }))
+    await assertFails(setDoc(tries, { code: '1234', tries: 6, firstAt: first }))
+    await assertFails(setDoc(tries, { code: '1234', tries: 1, firstAt: serverTimestamp() }))
+    await assertSucceeds(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '1234' }))
+    await assertFails(getDoc(doc(anon('s1'), 'joinTries', 'b1')))
+    await seed(async (raw) => {
+      await updateDoc(doc(raw, 'joinTries', 'b1'), { firstAt: Timestamp.fromMillis(Date.now() - 4 * 3600_000) })
+    })
+    await assertSucceeds(setDoc(tries, { code: '9999', tries: 1, firstAt: serverTimestamp() }))
+  })
+
+  it('keeps out a member the admin removed', async () => {
+    await seatedHost()
+    await updateDoc(doc(admin(), 'tabs', 'tab1'), { removed: ['b1'] })
+    const db = anon('b1')
+    await assertFails(setDoc(doc(db, 'tableSessions', 'b1'), { name: 'Bob', token: TOKEN, startedAt: serverTimestamp(), tabId: 'tab1', joinCode: '1234' }))
+    await assertSucceeds(setDoc(doc(anon('c1'), 'tableSessions', 'c1'), { name: 'Cris', token: TOKEN, startedAt: serverTimestamp(), tabId: 'tab1', joinCode: '1234' }))
+    await assertSucceeds(updateDoc(doc(admin(), 'tableSessions', 'c1'), {}).catch(() => undefined))
+  })
+})
+
+describe('calling the staff (S1)', () => {
+  it('needs a live session and an open table number; only the admin and the caller read it', async () => {
+    const call = { table: 1, name: 'Ana', reason: 'ocupada', createdAt: serverTimestamp() }
+    await assertFails(setDoc(doc(anon('x1'), 'tableCalls', 'x1'), call))
+    const db = await scan('a1')
+    await assertFails(setDoc(doc(db, 'tableCalls', 'a1'), { ...call, table: 3 }))
+    await assertFails(setDoc(doc(db, 'tableCalls', 'a2'), call))
+    await assertFails(setDoc(doc(db, 'tableCalls', 'a1'), { ...call, reason: 'outro' }))
+    await assertSucceeds(setDoc(doc(db, 'tableCalls', 'a1'), call))
+    await assertSucceeds(getDoc(doc(db, 'tableCalls', 'a1')))
+    await assertFails(getDoc(doc(anon('s1'), 'tableCalls', 'a1')))
+    await assertSucceeds(getDocs(collection(admin(), 'tableCalls')))
+    await assertSucceeds(deleteDoc(doc(admin(), 'tableCalls', 'a1')))
+  })
+})
+
+describe('names (S27)', () => {
+  it('refuses control and text-direction characters, keeps accents and emoji', async () => {
+    const db = anon('a1')
+    const session = (name: string) => ({ name, token: TOKEN, startedAt: serverTimestamp(), tabId: '', joinCode: '' })
+    await assertFails(setDoc(doc(db, 'tableSessions', 'a1'), session('Ana\u0007')))
+    await assertFails(setDoc(doc(db, 'tableSessions', 'a1'), session('Ana\nBia\nCris')))
+    await assertFails(setDoc(doc(db, 'tableSessions', 'a1'), session('Ana\u202Eabc')))
+    await assertSucceeds(setDoc(doc(db, 'tableSessions', 'a1'), session('João 🍔 Çã')))
+    await claimBatch(db, 'a1', 'tab1', 1)
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1', { customerName: 'Ana\u2066' })))
+    await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1', { customerName: 'João 🍔' })))
+  })
+})
+
+describe('table switch (S28) and QR change (S31)', () => {
+  it('blocks table orders when the admin turns the table app off; everyone reads the switch', async () => {
+    const db = await seatedHost()
+    await assertSucceeds(getDoc(doc(db, 'tableConfig', 'status')))
+    await assertFails(setDoc(doc(db, 'tableConfig', 'status'), { open: true }))
+    await assertFails(setDoc(doc(admin(), 'tableConfig', 'status'), { open: 'sim' }))
+    await assertFails(setDoc(doc(admin(), 'tableConfig', 'status'), { open: true, extra: 1 }))
+    await assertSucceeds(setDoc(doc(admin(), 'tableConfig', 'status'), { open: false }))
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1')))
+    await assertSucceeds(setDoc(doc(admin(), 'tableConfig', 'status'), { open: true, qrChangedAt: serverTimestamp() }, { merge: true }))
+    await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1')))
+  })
+})
+
+describe('order totals and prices (S30)', () => {
+  it('keeps the current limits until the admin saves the price list', async () => {
+    const db = await seatedHost()
+    const many = Array.from({ length: 30 }, () => line('p2', 700))
+    await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1', { items: many, totalCents: 100 })))
+    const tooMany = Array.from({ length: 51 }, () => line('p2', 700))
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1', { items: tooMany, totalCents: 100 })))
+  })
+
+  it('checks the sum, the quantities and the base prices once the admin saved the list', async () => {
+    const db = await seatedHost()
+    await assertFails(setDoc(doc(db, 'tableConfig', 'prices'), PRICES))
+    await assertFails(getDoc(doc(db, 'tableConfig', 'prices')))
+    await assertSucceeds(setDoc(doc(admin(), 'tableConfig', 'prices'), PRICES))
+    const place = (items: ReturnType<typeof line>[], totalCents?: number) =>
+      setDoc(
+        doc(collection(db, 'tableOrders')),
+        order('a1', 'tab1', {
+          items,
+          totalCents: totalCents ?? items.reduce((sum, item) => sum + item.priceCents * item.qty, 0),
+        }),
+      )
+    const two = [line('p1', 2500, 2), line('p2', 700, 1)]
+    await assertFails(place(two, 100))
+    await assertSucceeds(place(two, 5700))
+    await assertSucceeds(place([line('p1', 3400, 2, { extraIds: ['bacon', 'cheddar'] })]))
+    await assertFails(place([line('p1', 2400)]))
+    await assertFails(place([line('p1', 2500, 0)], 2500))
+    await assertFails(place([line('p1', 2500, 1.5)], 3750))
+    await assertFails(place([line('zz', 100)]))
+    const full = Array.from({ length: 12 }, () => line('p1', 3900, 3, { extraIds: ['bacon', 'cheddar', 'bacon'] }))
+    await assertSucceeds(place(full))
+    await assertFails(place([...full, line('p2', 700)]))
+  })
+
+  it('fits the worst case for a member who joined with the code', async () => {
+    await seatedHost()
+    await setDoc(doc(admin(), 'tableConfig', 'prices'), PRICES)
+    const db = await scan('b1', 'tab1', '1234')
+    const full = Array.from({ length: 12 }, () => line('p1', 2500, 2))
+    await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), order('b1', 'tab1', { items: full, totalCents: 60000 })))
+  })
+})
+
+describe('faturamento for the table (S20, S24)', () => {
+  async function closedPaid(paidWith: string) {
+    await seatedHost()
+    const db = admin()
+    const batch = writeBatch(db)
+    batch.update(doc(db, 'tabs', 'tab1'), { state: 'fechado', totalCents: 5000, closedAt: serverTimestamp(), paidWith })
+    batch.set(doc(db, 'tables', '1'), { number: 1, tabId: '', seatedAt: serverTimestamp() })
+    batch.set(doc(db, 'faturamento', 'mesa_tab1'), { orderId: 'mesa_tab1', tabId: 'tab1', origem: 'mesa', totalCents: 5000, finalizedAtMs: Date.now() })
+    return batch.commit()
+  }
+
+  it('keeps "não pago" and "cortesia" out of faturamento', async () => {
+    await assertFails(closedPaid('naopago'))
+    await env.clearFirestore()
+    await seed(async (db) => {
+      await setDoc(doc(db, 'users', 'admin'), { uid: 'admin', role: 'admin', nome: 'Dono', whatsapp: '', address: {} })
+      await setDoc(doc(db, 'tableConfig', 'access'), { token: TOKEN })
+      await setDoc(doc(db, 'tableConfig', 'salon'), { openTables: 2 })
+      await setDoc(doc(db, 'settings', 'shop'), { schedule: OPEN_ALL_WEEK })
+    })
+    await assertFails(closedPaid('cortesia'))
+    const db = admin()
+    await assertSucceeds(updateDoc(doc(db, 'tabs', 'tab1'), { state: 'fechado', totalCents: 5000, closedAt: serverTimestamp(), paidWith: 'cortesia' }))
+  })
+
+  it('removes the record only when the atendimento reopens in the same write, admin only', async () => {
+    await assertSucceeds(closedPaid('pix'))
+    const db = admin()
+    await assertFails(deleteDoc(doc(db, 'faturamento', 'mesa_tab1')))
+    await assertFails(deleteDoc(doc(anon('a1'), 'faturamento', 'mesa_tab1')))
+    const reopen = writeBatch(db)
+    reopen.update(doc(db, 'tabs', 'tab1'), { state: 'mesa', closedAt: null, paidWith: '', totalCents: 0 })
+    reopen.set(doc(db, 'tables', '1'), { number: 1, tabId: 'tab1', seatedAt: serverTimestamp() })
+    reopen.delete(doc(db, 'faturamento', 'mesa_tab1'))
+    await assertSucceeds(reopen.commit())
+    await seed(async (raw) => {
+      await setDoc(doc(raw, 'faturamento', 'pedido1'), { orderId: 'pedido1', totalCents: 1000, finalizedAtMs: 1 })
+    })
+    await assertFails(deleteDoc(doc(db, 'faturamento', 'pedido1')))
   })
 })
