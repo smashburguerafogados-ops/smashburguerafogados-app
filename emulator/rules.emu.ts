@@ -15,6 +15,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  onSnapshot,
   query,
   serverTimestamp,
   setDoc,
@@ -450,6 +451,19 @@ describe('who reads an atendimento (S35)', () => {
     await assertSucceeds(getDoc(doc(guest, 'tabs', 'tab1')))
     await assertSucceeds(getDoc(doc(admin(), 'tabs', 'tab1')))
     await assertSucceeds(getDocs(query(collection(admin(), 'tabs'), where('openedAt', '>=', minutesAgo(60)))))
+  })
+
+  it('lets a phone listen to its queue tab before the batch that creates it reaches the server', async () => {
+    const db = await scan('b1')
+    const seen: Array<boolean> = []
+    const stop = onSnapshot(doc(db, 'tabs', 'wtab'), (snapshot) => seen.push(snapshot.exists()))
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    await queueBatch(db, 'b1', 'wtab')
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    stop()
+    expect(seen[0]).toBe(false)
+    expect(seen.at(-1)).toBe(true)
+    await assertSucceeds(getDoc(doc(anon('s9'), 'tabs', 'nada')))
   })
 })
 
