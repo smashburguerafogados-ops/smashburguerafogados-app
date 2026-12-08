@@ -263,6 +263,13 @@ export function makeToken(bytes: Uint8Array = crypto.getRandomValues(new Uint8Ar
  */
 export const QR_ORIGIN: string = import.meta.env.VITE_MESA_QR_ORIGIN || 'https://smashburguerafogados-mesa.web.app'
 
+/**
+ * The public delivery app (GitHub Pages): the Pages host of the repo owner plus
+ * the `base` of vite.config.ts, with no ?t= or &m=. A test keeps it in step
+ * with both.
+ */
+export const DELIVERY_URL = 'https://smashburguerafogados-ops.github.io/smashburguerafogados-app/'
+
 /** The address printed in a QR Code. Table 0 is the entrance one (next free table or the queue). */
 export function scanUrl(origin: string, token: string, table = 0): string {
   const base = `${origin.replace(/\/$/, '')}/?t=${encodeURIComponent(token)}`

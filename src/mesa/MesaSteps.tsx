@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { DELIVERY_URL } from './logic'
 
 type NameStepProps = {
   initial: string
@@ -232,15 +233,27 @@ export function JoinStep({ table: scanned, busy, error, onSubmit, onBack }: Join
   )
 }
 
+/** Way out to the delivery app for phones that can no longer order at the table. */
+export function DeliveryLink() {
+  return (
+    <p className="mesa-delivery">
+      Para acessar o App delivery acesse <a href={DELIVERY_URL}>Smash Burger</a>.
+    </p>
+  )
+}
+
 /** Opened without a fresh scan and without an atendimento: menu only. */
 export function ScanNotice({ expired, changed }: { expired: boolean; changed: boolean }) {
   return (
-    <p className="mesa-banner" role="status">
-      {changed
-        ? 'O QR Code foi trocado. Escaneie o QR Code novo da mesa para fazer pedidos.'
-        : expired
-          ? 'Seu acesso de 30 minutos acabou. Para fazer novos pedidos, escaneie de novo o QR Code da mesa.'
-          : 'Para fazer pedidos, escaneie o QR Code da mesa.'}
-    </p>
+    <div className="mesa-banner" role="status">
+      <p>
+        {changed
+          ? 'O QR Code foi trocado. Escaneie o QR Code novo da mesa para fazer pedidos.'
+          : expired
+            ? 'Seu acesso de 30 minutos acabou. Para fazer novos pedidos, escaneie de novo o QR Code da mesa.'
+            : 'Para fazer pedidos, escaneie o QR Code da mesa.'}
+      </p>
+      {(changed || expired) && <DeliveryLink />}
+    </div>
   )
 }

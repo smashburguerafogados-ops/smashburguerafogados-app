@@ -15,6 +15,7 @@ import {
   type Tab,
   type TableOrder,
 } from './logic'
+import { DeliveryLink } from './MesaSteps'
 
 export type TableView =
   | { kind: 'none' }
@@ -61,6 +62,8 @@ export function TableCard({ view, code, leftMs, live, overText, onOpen }: TableC
           {live ? `Pedidos liberados por mais ${formatLeft(leftMs)}.` : overText}
         </p>
       )}
+      {(view.kind === 'seated' || view.kind === 'queue') && !live && <DeliveryLink />}
+      {view.kind === 'closed' && <DeliveryLink />}
       <button type="button" className="btn btn--ghost" onClick={onOpen}>
         Meus pedidos e conta
       </button>
@@ -175,6 +178,7 @@ export function ExitPopup({ kind, onClose }: { kind: 'closed' | 'queue' | 'remov
       <p className="eyebrow">{copy.eyebrow}</p>
       <h2>{copy.label}</h2>
       <p>{copy.text}</p>
+      <DeliveryLink />
       <div className="actions">
         <button type="button" className="btn" onClick={onClose}>
           Entendi
