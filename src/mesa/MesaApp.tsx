@@ -23,6 +23,7 @@ import { useSectionSpy } from '../lib/sectionSpy'
 import { useShop } from '../lib/shop'
 import { auth, authReady } from './firebase'
 import { checkCart, readTableCart, saveTableCart, takeScan } from './cart'
+import { closedNotice, currentTabId, forgetLeftTab, readLeftTabs, rememberLeftTab, takenOut, type ExitKind } from './exit'
 import { chime, primeChime } from './alerts'
 import {
   JoinRefused,
@@ -65,7 +66,7 @@ import {
   type TableSlot,
 } from './logic'
 import { ChoiceStep, FreeTableStep, JoinStep, NameStep, ScanNotice, TakenTableStep } from './MesaSteps'
-import { PlacedPopup, SeatedPopup, TableCard, TableCartSheet, TableStatusSheet, type TableView } from './MesaSheets'
+import { ExitPopup, PlacedPopup, SeatedPopup, TableCard, TableCartSheet, TableStatusSheet, type TableView } from './MesaSheets'
 import { useNow } from './useNow'
 import { useOnline } from './useOnline'
 
@@ -140,10 +141,15 @@ export function MesaApp() {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [lines, setLines] = useState<CartLine[]>(readTableCart)
+  const [left, setLeft] = useState<string[]>(readLeftTabs)
+  const [exit, setExit] = useState<ExitKind | null>(null)
   const [product, setProduct] = useState<Product | null>(null)
   const [added, setAdded] = useState('')
   const [seatedAt, setSeatedAt] = useState(0)
   const seating = useRef(false)
+  const seenOpen = useRef(new Set<string>())
+  const selfLeft = useRef(false)
+  const lastSession = useRef<TableSession | null>(null)
   const lastTab = useRef<{ id: string; state: string } | null>(null)
   const chipsRow = useRef<HTMLDivElement | null>(null)
 
@@ -204,7 +210,7 @@ export function MesaApp() {
     return () => stops.forEach((stop) => stop())
   }, [uid])
 
-  const tabId = session?.tabId ?? ''
+  const tabId = currentTabId(session, left)
   useEffect(() => {
     if (!tabId) {
       setTab(null)
@@ -240,6 +246,46 @@ export function MesaApp() {
     }
   }, [tab])
 
+  const linkedTabId = session?.tabId ?? ''
+  /** Leaves an atendimento: the cart and the open sheets go, and the menu is back to a plain one. An admin reopening it brings the phone back. */
+  function leaveTab(id: string, notice: ExitKind | null) {
+    setLeft((current) => rememberLeftTab(id, current))
+    setLines([])
+    setSheet(null)
+    setError('')
+    if (notice) setExit(notice)
+  }
+
+  useEffect(() => {
+    if (!tab || tab.id !== tabId) return
+    if (tab.state !== 'fechado') {
+      seenOpen.current.add(tab.id)
+      return
+    }
+    const notice = closedNotice({ seenOpen: seenOpen.current.has(tab.id), closedAtMs: tab.closedAtMs, now: Date.now(), selfLeft: selfLeft.current })
+    selfLeft.current = false
+    leaveTab(tab.id, notice ? (tab.table > 0 ? 'closed' : 'queue') : null)
+  }, [tab, tabId])
+
+  useEffect(() => {
+    if (!linkedTabId || tabId) return
+    return watchTab(
+      linkedTabId,
+      (next) => {
+        if (next && next.state !== 'fechado') setLeft((current) => forgetLeftTab(linkedTabId, current))
+      },
+      () => undefined,
+    )
+  }, [linkedTabId, tabId])
+
+  useEffect(() => {
+    const before = lastSession.current
+    lastSession.current = session
+    if (!sessionLoaded) return
+    const gone = takenOut(before, session, left)
+    if (gone) leaveTab(gone, 'removed')
+  }, [session, sessionLoaded])
+
   const view = viewOf(tab, tabs, now)
   const changed = qrChanged(session, status.qrChangedAtMs)
   const live = sessionLive(session, now) && !changed
@@ -266,9 +312,9 @@ export function MesaApp() {
 
   useEffect(() => {
     if (!scanned || !session || step !== 'name' || !feedsReady) return
-    if (session.tabId && tabFor !== session.tabId) return
+    if (tabId && tabFor !== tabId) return
     setStep(choice.kind === 'mine' ? 'menu' : 'scan')
-  }, [scanned, session, step, tabFor, feedsReady, choice.kind])
+  }, [scanned, session, step, tabId, tabFor, feedsReady, choice.kind])
 
   async function scan(name: string) {
     if (!uid) return
@@ -276,7 +322,7 @@ export function MesaApp() {
     setBusy('scan')
     setError('')
     try {
-      const keep = session && view.kind !== 'closed' ? session : null
+      const keep = session && tabId ? session : null
       await startSession(uid, name, token, keep)
       setScanned(true)
     } catch (failure) {
@@ -299,10 +345,10 @@ export function MesaApp() {
       if (choice.kind === 'free' && choice.fromQueue && activeTab) {
         await seatFromQueue(activeTab.id, choice.table)
       } else if (choice.kind === 'free') {
-        if (session?.tabId) await forgetTab(uid)
+        if (tabId) await forgetTab(uid)
         await takeTable(uid, choice.table)
       } else {
-        if (session?.tabId) await forgetTab(uid)
+        if (tabId) await forgetTab(uid)
         if (newcomerTable !== null) {
           try {
             await takeTable(uid, newcomerTable)
@@ -411,6 +457,7 @@ export function MesaApp() {
     setBusy('leave')
     setError('')
     try {
+      selfLeft.current = true
       await leaveQueue(uid, activeTab, orders)
       setSheet(null)
     } catch {
@@ -736,6 +783,7 @@ export function MesaApp() {
         />
       )}
       {sheet === 'placed' && <PlacedPopup onClose={() => setSheet(null)} />}
+      {exit && <ExitPopup kind={exit} onClose={() => setExit(null)} />}
       {seatedAt > 0 && <SeatedPopup table={seatedAt} onClose={() => setSeatedAt(0)} />}
       {sheet === 'status' && (
         <TableStatusSheet

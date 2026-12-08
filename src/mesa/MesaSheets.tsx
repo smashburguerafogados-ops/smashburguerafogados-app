@@ -149,6 +149,41 @@ export function SeatedPopup({ table, onClose }: { table: number; onClose: () => 
   )
 }
 
+const EXIT_COPY = {
+  closed: {
+    label: 'Atendimento encerrado',
+    eyebrow: 'Conta encerrada',
+    text: 'Obrigado pela visita! Para pedir de novo, escaneie o QR Code da mesa.',
+  },
+  queue: {
+    label: 'Você saiu da fila',
+    eyebrow: 'Fila de espera',
+    text: 'O atendente tirou você da fila e os pedidos ainda não aceitos foram cancelados. Para pedir de novo, escaneie o QR Code da mesa.',
+  },
+  removed: {
+    label: 'Você saiu da mesa',
+    eyebrow: 'Mesa',
+    text: 'O atendente tirou você desta mesa. Para pedir de novo, escaneie o QR Code da mesa.',
+  },
+}
+
+/** Shown once when the atendimento ends for this phone, before the app goes back to a plain menu. */
+export function ExitPopup({ kind, onClose }: { kind: 'closed' | 'queue' | 'removed'; onClose: () => void }) {
+  const copy = EXIT_COPY[kind]
+  return (
+    <Overlay label={copy.label} onClose={onClose} variant="popup">
+      <p className="eyebrow">{copy.eyebrow}</p>
+      <h2>{copy.label}</h2>
+      <p>{copy.text}</p>
+      <div className="actions">
+        <button type="button" className="btn" onClick={onClose}>
+          Entendi
+        </button>
+      </div>
+    </Overlay>
+  )
+}
+
 /** After sending: how paying works. */
 export function PlacedPopup({ onClose }: { onClose: () => void }) {
   return (
