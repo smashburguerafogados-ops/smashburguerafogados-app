@@ -404,6 +404,8 @@ export type PersonGroup = {
   /** Rounds still waiting for the kitchen. */
   waitingCents: number
   firstAtMs: number
+  /** The round whose reason the status line already shows, when the card ended without a live round. */
+  endedBy: string
 }
 
 /** One group per name, in order of the first round. The name shown is the first spelling (or the admin's correction). */
@@ -413,17 +415,54 @@ export function groupByPerson(tab: Tab | undefined, orders: TableOrder[]): Perso
   for (const order of sorted) {
     const name = orderName(tab, order)
     const key = nameKey(name, order.customerId)
-    const group = groups.get(key) ?? { key, name: name.trim(), uids: [], orders: [], stage: 'cancelado' as CardStage, totalCents: 0, waitingCents: 0, firstAtMs: order.createdAtMs }
+    const group = groups.get(key) ?? { key, name: name.trim(), uids: [], orders: [], stage: 'cancelado' as CardStage, totalCents: 0, waitingCents: 0, firstAtMs: order.createdAtMs, endedBy: '' }
     if (!group.uids.includes(order.customerId)) group.uids.push(order.customerId)
     group.orders.push(order)
     groups.set(key, group)
   }
-  return [...groups.values()].map((group) => ({
-    ...group,
-    stage: cardStage(group.orders),
-    totalCents: tabTotal(group.orders),
-    waitingCents: pendingOrders(group.orders).reduce((sum, order) => sum + order.totalCents, 0),
-  }))
+  return [...groups.values()].map((group) => {
+    const stage = cardStage(group.orders)
+    const ended = stage === 'recusado' || stage === 'cancelado' ? [...group.orders].reverse().find((order) => order.status === stage) : undefined
+    return {
+      ...group,
+      stage,
+      endedBy: ended?.id ?? '',
+      totalCents: tabTotal(group.orders),
+      waitingCents: pendingOrders(group.orders).reduce((sum, order) => sum + order.totalCents, 0),
+    }
+  })
+}
+
+/** What one atendimento has with the kitchen: the live rounds grouped by name, and what the table owes. */
+export type TableGroup = {
+  tabId: string
+  tab: Tab | undefined
+  /** Live rounds, oldest first. */
+  orders: TableOrder[]
+  people: PersonGroup[]
+  /** Accepted rounds only, like `tabTotal`. */
+  totalCents: number
+  waitingCents: number
+}
+
+/** One group per open atendimento with live rounds, in order of the first round. */
+export function groupByTab(tabs: ReadonlyMap<string, Tab>, orders: TableOrder[]): TableGroup[] {
+  const byTab = new Map<string, TableOrder[]>()
+  for (const order of [...liveOrders(orders)].sort((a, b) => a.createdAtMs - b.createdAtMs)) {
+    if (tabs.get(order.tabId)?.state === 'fechado') continue
+    byTab.set(order.tabId, [...(byTab.get(order.tabId) ?? []), order])
+  }
+  return [...byTab].map(([tabId, live]) => {
+    const tab = tabs.get(tabId)
+    return {
+      tabId,
+      tab,
+      orders: live,
+      people: groupByPerson(tab, live),
+      totalCents: tabTotal(live),
+      waitingCents: pendingOrders(live).reduce((sum, order) => sum + order.totalCents, 0),
+    }
+  })
 }
 
 /** The line under the person's name. `awaiting`: the first order still waits for the admin. */

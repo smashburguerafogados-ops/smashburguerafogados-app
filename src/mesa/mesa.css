@@ -806,3 +806,62 @@
     width: 100%;
   }
 }
+
+/* Admin Pedidos: one card per table, one section per name, the rounds inside. */
+.mesa-table {
+  display: grid;
+  border: 1px solid var(--edge);
+  background: var(--surface-raised);
+}
+.mesa-table.has-new { border-color: var(--closed); box-shadow: inset 6px 0 0 var(--closed); }
+.mesa-table.is-approval { border-color: var(--gold); box-shadow: inset 6px 0 0 var(--gold); }
+
+.mesa-table .mesa-admin__approve { padding: 12px 14px 8px; }
+.mesa-table__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 14px 8px; }
+.mesa-table__head strong { font-family: var(--font-display); font-size: 1.3rem; color: var(--gold); }
+.mesa-table__names { color: var(--muted); overflow-wrap: anywhere; }
+.mesa-table__badge { margin-left: auto; padding: 2px 8px; background: var(--closed); color: #fff; font-size: 0.8rem; font-weight: 800; }
+
+.mesa-table__total {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 14px 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--gold);
+  background: var(--bg-deep);
+  font-weight: 800;
+}
+.mesa-table__total strong { font-size: 1.3rem; }
+.mesa-table__total > span:last-child { text-align: right; }
+.mesa-table__total small { display: block; color: var(--muted); font-weight: 600; }
+
+.mesa-guest {
+  --stage: #e3b15a;
+  display: grid;
+  gap: 10px;
+  padding: 12px 14px 14px 12px;
+  border-top: 1px solid var(--edge);
+  border-left: 6px solid var(--stage);
+  background: color-mix(in srgb, var(--stage) 8%, transparent);
+}
+.mesa-guest[data-stage='enviado'] { --stage: #e3b15a; }
+.mesa-guest[data-stage='preparo'] { --stage: #4ba3ff; }
+.mesa-guest[data-stage='pronto'] { --stage: #3ecf6e; }
+.mesa-guest__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.mesa-guest__head strong { font-size: 1.1rem; overflow-wrap: anywhere; }
+.mesa-guest__phones { display: block; color: var(--muted); font-weight: 600; }
+.mesa-guest__total { font-weight: 800; text-align: right; }
+.mesa-guest__total small { display: block; color: var(--muted); font-weight: 600; }
+
+.mesa-table .mesa-admin__order,
+.mesa-table .mesa-admin__order.is-enviado,
+.mesa-table .mesa-admin__order.is-approval {
+  padding: 8px 0 0;
+  border: 0;
+  border-top: 1px dashed var(--line);
+  background: none;
+  box-shadow: none;
+}
+.mesa-guest .mesa-round:first-of-type { padding-top: 0; border-top: 0; }

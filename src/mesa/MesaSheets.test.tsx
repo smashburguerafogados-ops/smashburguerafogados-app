@@ -87,6 +87,7 @@ describe('table status sheet: one card per name', () => {
     expect(within(eva).getAllByRole('status')[0]).toHaveTextContent('Cancelado')
     expect(within(beto).getByRole('list', { name: 'Etapa do pedido' }).querySelector('.is-current')).toHaveTextContent('Em preparo')
     expect(within(davi).queryByRole('list', { name: 'Etapa do pedido' })).not.toBeInTheDocument()
+    expect(screen.getAllByText('Recusado · Acabou o pão')).toHaveLength(1)
   })
 
   it('says the first order is waiting for the attendant', () => {

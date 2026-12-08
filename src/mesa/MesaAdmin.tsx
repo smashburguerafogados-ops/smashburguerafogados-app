@@ -56,6 +56,7 @@ import {
   isIdle,
   itemsByPerson,
   lastActivityMs,
+  groupByTab,
   liveOrders,
   makeToken,
   needsApproval,
@@ -72,6 +73,7 @@ import {
   tableFree,
   byId,
   type PersonItems,
+  type TableGroup,
   type PriceList,
   type Tab,
   type TableOrder,
@@ -663,9 +665,14 @@ function Panel({ user, desk }: PanelProps) {
   useEffect(() => {
     reportAttention?.(attention)
   }, [attention, reportAttention])
-  const kitchen = liveOrders(orders)
-    .filter((order) => tabMap.get(order.tabId)?.state !== 'fechado')
-    .sort((a, b) => Number(firstOrders.has(b.id)) - Number(firstOrders.has(a.id)))
+  const kitchenTables = groupByTab(tabMap, orders)
+    .map((group) => ({
+      group,
+      approval: approvals.has(group.tabId),
+      fresh: pendingOrders(group.orders).length > 0,
+      place: group.tab?.state === 'mesa' ? group.tab.table : 1000 + positionOf(group.tab),
+    }))
+    .sort((a, b) => Number(b.approval) - Number(a.approval) || Number(b.fresh) - Number(a.fresh) || a.place - b.place)
   const history = tabs
     .filter((tab) => tab.state === 'fechado' && (tab.totalCents > 0 || ordersOf(tab.id).length > 0))
     .sort((a, b) => (b.closedAtMs ?? 0) - (a.closedAtMs ?? 0))
@@ -695,34 +702,31 @@ function Panel({ user, desk }: PanelProps) {
     return 0
   }
 
-  function orderCard(order: TableOrder) {
+  function roundCard(order: TableOrder, name: string) {
     const tab = tabMap.get(order.tabId)
     const seated = tab?.state === 'mesa'
     const first = firstOrders.has(order.id)
     const held = !first && order.status === 'enviado' && tab !== undefined && approvals.has(tab.id)
     const expected = order.items.map((item) => (order.status === 'enviado' && prices ? expectedLineCents(item, prices) : null))
     const flagged = order.items.some((item, index) => expected[index] !== null && expected[index] !== item.priceCents)
+    const qty = order.items.reduce((sum, item) => sum + item.qty, 0)
     return (
-      <li key={order.id} className={`mesa-admin__order is-${order.status}${first ? ' is-approval' : ''}${flagged ? ' is-flagged' : ''}`}>
+      <section
+        key={order.id}
+        className={`mesa-admin__order mesa-round is-${order.status}${first ? ' is-approval' : ''}${flagged ? ' is-flagged' : ''}`}
+        aria-label={`Pedido de ${name} às ${formatClock(order.createdAtMs)}`}
+      >
         {flagged && (
           <p className="mesa-admin__flag" role="alert" data-testid="price-flag">
             Preço diferente do cardápio. Confira antes de aceitar.
           </p>
         )}
-        {first && (
-          <div className="mesa-admin__approve" data-testid="approval">
-            <span className="eyebrow">Novo atendimento · aprovar</span>
-            <strong>{placeOf(tab, positionOf(tab))}</strong>
-            <span className="mesa-admin__approve-name">{orderName(tab, order)}</span>
-          </div>
-        )}
-        <div className="mesa-admin__order-head">
-          {!first && <strong>{placeOf(tab, positionOf(tab))}</strong>}
+        <p className="mesa-round__head">
           <span>
-            {first ? 'Primeiro pedido' : orderName(tab, order)} · {formatClock(order.createdAtMs)}
+            {formatClock(order.createdAtMs)} · {qty} {qty === 1 ? 'item' : 'itens'}
           </span>
-          <span className="mesa-admin__badge">{first ? 'Aprovar' : ADMIN_STATUS[order.status]}</span>
-        </div>
+          <span className={`mesa-chip is-${order.status}`}>{first ? 'Aprovar' : ADMIN_STATUS[order.status]}</span>
+        </p>
         <ul className="order-items">
           {order.items.map((item, index) => (
             <li key={`${item.productId}-${index}`}>
@@ -737,7 +741,6 @@ function Panel({ user, desk }: PanelProps) {
             </li>
           ))}
         </ul>
-        <p className="mesa-admin__total">Total {formatPrice(order.totalCents)}</p>
         <div className="actions">
           {order.status === 'enviado' && (
             <>
@@ -782,6 +785,58 @@ function Panel({ user, desk }: PanelProps) {
             </button>
           )}
         </div>
+      </section>
+    )
+  }
+
+  function tableCard({ group, approval }: { group: TableGroup; approval: boolean }) {
+    const { tab } = group
+    const place = placeOf(tab, positionOf(tab))
+    const fresh = pendingOrders(group.orders).length
+    const firstOrder = approvals.get(group.tabId)
+    const names = group.people.map((person) => person.name).join(', ')
+    return (
+      <li key={group.tabId} className={`mesa-table${fresh > 0 ? ' has-new' : ''}${approval ? ' is-approval' : ''}`} aria-label={`${place}, pedidos`}>
+        {approval && firstOrder && (
+          <div className="mesa-admin__approve" data-testid="approval">
+            <span className="eyebrow">Novo atendimento · aprovar</span>
+            <strong>{place}</strong>
+            <span className="mesa-admin__approve-name">{orderName(tab, firstOrder)}</span>
+          </div>
+        )}
+        <div className="mesa-table__head">
+          {!approval && <strong>{place}</strong>}
+          <span className="mesa-table__names">
+            {group.people.length === 1 ? '1 nome' : `${group.people.length} nomes`} · {names}
+          </span>
+          {fresh > 0 && !approval && <span className="mesa-table__badge">{fresh === 1 ? '1 pedido novo' : `${fresh} pedidos novos`}</span>}
+        </div>
+        <p className="mesa-table__total">
+          <span>Total da mesa</span>
+          <span>
+            <strong data-testid="table-total">{formatPrice(group.totalCents)}</strong>
+            {group.waitingCents > 0 && <small>+ {formatPrice(group.waitingCents)} aguardando aceite</small>}
+          </span>
+        </p>
+        {group.people.map((person) => (
+          <section key={person.key} className="mesa-guest" data-stage={person.stage} aria-label={`${place}, ${person.name}`}>
+            <div className="mesa-guest__head">
+              <span>
+                <strong>{person.name}</strong>
+                {person.uids.length > 1 && <small className="mesa-guest__phones">{person.uids.length} celulares com este nome</small>}
+              </span>
+              <span className="mesa-guest__total" data-testid="person-total">
+                {(person.totalCents > 0 || person.waitingCents === 0) && <span>{formatPrice(person.totalCents)}</span>}
+                <small>
+                  {person.waitingCents > 0
+                    ? `${person.totalCents > 0 ? '+ ' : ''}${formatPrice(person.waitingCents)} aguardando aceite`
+                    : `total de ${person.name}`}
+                </small>
+              </span>
+            </div>
+            {person.orders.map((order) => roundCard(order, person.name))}
+          </section>
+        ))}
       </li>
     )
   }
@@ -1057,7 +1112,7 @@ function Panel({ user, desk }: PanelProps) {
 
           {section === 'pedidos' && (
             <section aria-label="Pedidos" className="mesa-admin__section">
-              {kitchen.length === 0 ? <p className="muted">Nenhum pedido em aberto.</p> : <ul className="mesa-admin__orders">{kitchen.map(orderCard)}</ul>}
+              {kitchenTables.length === 0 ? <p className="muted">Nenhum pedido em aberto.</p> : <ul className="mesa-admin__orders">{kitchenTables.map(tableCard)}</ul>}
             </section>
           )}
 

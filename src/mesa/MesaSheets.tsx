@@ -254,7 +254,7 @@ export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, o
                       </span>
                       <span className={`mesa-chip is-${order.status}`}>
                         {order.pending ? 'Enviando…' : CUSTOMER_STATUS[order.status]}
-                        {(order.status === 'recusado' || order.status === 'cancelado') && order.reason ? ` · ${order.reason}` : ''}
+                        {order.id !== person.endedBy && (order.status === 'recusado' || order.status === 'cancelado') && order.reason ? ` · ${order.reason}` : ''}
                       </span>
                     </p>
                     <ul className="order-items">

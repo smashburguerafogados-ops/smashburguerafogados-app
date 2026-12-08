@@ -4,6 +4,7 @@ import {
   cardStage,
   cardStatusText,
   groupByPerson,
+  groupByTab,
   nameKey,
   OLD_MS,
   SESSION_MS,
@@ -538,5 +539,32 @@ describe('one card per name (groupByPerson)', () => {
       ['Jam', 1500],
       ['Bia', 700],
     ])
+  })
+
+  it('groups the live rounds by table, with what each table owes', () => {
+    const tabs = new Map([
+      ['m', mesa],
+      ['n', seated('n', 2)],
+      ['f', seated('f', 3, { state: 'fechado' })],
+    ])
+    const at = (id: string, tabId: string, status: TableOrder['status'], cents: number, minute: number): TableOrder => ({ ...round(id, 'a', 'Ana', status, cents, minute), tabId })
+    const groups = groupByTab(tabs, [
+      at('1', 'm', 'pronto', 1000, 5),
+      at('2', 'n', 'preparo', 700, 1),
+      at('3', 'm', 'enviado', 300, 6),
+      at('4', 'm', 'recusado', 900, 7),
+      at('5', 'f', 'preparo', 500, 8),
+    ])
+    expect(groups.map((g) => g.tabId)).toEqual(['n', 'm'])
+    expect(groups[1].orders.map((o) => o.id)).toEqual(['1', '3'])
+    expect(groups[1].totalCents).toBe(1000)
+    expect(groups[1].waitingCents).toBe(300)
+    expect(groups[1].people).toHaveLength(1)
+  })
+
+  it('does not repeat the reason in the round the status line already shows', () => {
+    const [group] = groupByPerson(mesa, [round('1', 'a', 'Jam', 'recusado', 100, 0, 'Sem estoque'), round('2', 'a', 'Jam', 'recusado', 100, 1, 'Fechou a cozinha')])
+    expect(group.endedBy).toBe('2')
+    expect(groupByPerson(mesa, [round('1', 'a', 'Jam', 'preparo', 100, 0)])[0].endedBy).toBe('')
   })
 })
