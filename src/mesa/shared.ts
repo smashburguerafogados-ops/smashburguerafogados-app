@@ -100,6 +100,8 @@ export function parseTableOrder(id: string, data: Data): TableOrder | null {
     status,
     reason: text(data.reason),
     createdAtMs: whole(data.createdAtMs),
+    updatedAtMs: millis(data.updatedAt),
+    staffEdited: data.staffEdited === true,
   }
 }
 

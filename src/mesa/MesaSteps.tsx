@@ -136,14 +136,34 @@ type TakenTableStepProps = {
   closed: boolean
   called: boolean
   busy: boolean
+  /** A table the phone may take right now, or null (none free, or the queue goes first). */
+  freeTable: number | null
+  /** Another table is free but people are in line first. */
+  lineFirst: boolean
+  seating: boolean
   error: string
+  onSeat: () => void
   onJoin: () => void
   onCall: () => void
   onBrowse: () => void
 }
 
 /** The QR of a table someone else holds (or one not open now): join with their code or call the staff. */
-export function TakenTableStep({ name, table, closed, called, busy, error, onJoin, onCall, onBrowse }: TakenTableStepProps) {
+export function TakenTableStep({
+  name,
+  table,
+  closed,
+  called,
+  busy,
+  freeTable,
+  lineFirst,
+  seating,
+  error,
+  onSeat,
+  onJoin,
+  onCall,
+  onBrowse,
+}: TakenTableStepProps) {
   return (
     <section className="mesa-step" aria-labelledby="mesa-taken-title">
       <p className="eyebrow">Olá, {name}</p>
@@ -163,8 +183,18 @@ export function TakenTableStep({ name, table, closed, called, busy, error, onJoi
           {error}
         </p>
       )}
+      {freeTable !== null && (
+        <button type="button" className="btn" disabled={busy || seating} onClick={onSeat}>
+          {seating ? 'Separando...' : `Sentar na Mesa ${freeTable} (livre)`}
+        </button>
+      )}
+      {freeTable === null && lineFirst && (
+        <p className="mesa-note" role="status">
+          Há mesa livre, mas tem gente na fila antes de você. A fila anda sozinha, por ordem de chegada.
+        </p>
+      )}
       {!closed && (
-        <button type="button" className="btn" disabled={busy} onClick={onJoin}>
+        <button type="button" className={freeTable !== null ? 'btn btn--ghost' : 'btn'} disabled={busy} onClick={onJoin}>
           Entrar com o código da mesa
         </button>
       )}

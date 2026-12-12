@@ -27,7 +27,7 @@ import {
   type SalonStatus,
   type StaffCall,
 } from './shared'
-import { countsAsRevenue, type PriceList, type Tab, type TableOrder, type TableOrderStatus, type TableSession, type TableSlot } from './logic'
+import { countsAsRevenue, type PriceList, type Tab, type TableOrder, type TableOrderItem, type TableOrderStatus, type TableSession, type TableSlot } from './logic'
 
 /** The admin reads and writes with the delivery's login, whichever build runs the panel. */
 export const watchSalon = (onNext: (openTables: number) => void, onError: () => void) => watchSalonIn(db, onNext, onError)
@@ -134,6 +134,11 @@ export async function approveFirstOrder(tabId: string, orderId: string): Promise
 
 export async function setTableOrderStatus(id: string, status: TableOrderStatus, reason = ''): Promise<void> {
   await updateDoc(doc(db, 'tableOrders', id), { status, reason: reason.trim(), updatedAt: serverTimestamp() })
+}
+
+/** The admin changed the items of a round that has not left the kitchen. The total follows the items. */
+export async function editTableOrder(id: string, items: TableOrderItem[], totalCents: number): Promise<void> {
+  await updateDoc(doc(db, 'tableOrders', id), { items, totalCents, staffEdited: true, updatedAt: serverTimestamp() })
 }
 
 export async function ackBill(tabId: string): Promise<void> {
