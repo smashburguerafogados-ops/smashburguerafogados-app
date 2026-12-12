@@ -55,6 +55,8 @@ export type AlarmState = {
   awake: boolean
   /** Starts sound, vibration and the screen lock. Browsers only allow it after a tap. */
   enable: () => Promise<void>
+  /** Silences the alarm and lets the screen sleep again. The title still blinks. */
+  disable: () => Promise<void>
 }
 
 /**
@@ -67,6 +69,8 @@ export function useAlarm(message: string): AlarmState {
   const [awake, setAwake] = useState(false)
   const audio = useRef<AudioContext | null>(null)
   const lock = useRef<WakeLock | null>(null)
+  const ringing = useRef(false)
+  ringing.current = message !== ''
 
   const keepAwake = useCallback(async () => {
     const wake = (navigator as WakeLockNavigator).wakeLock
@@ -89,10 +93,19 @@ export function useAlarm(message: string): AlarmState {
       window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (Context && !audio.current) audio.current = new Context()
     await audio.current?.resume().catch(() => undefined)
-    if (audio.current) beep(audio.current)
+    // With something pending the alarm rings right away; the test beep would double it.
+    if (!ringing.current && audio.current && audio.current.state !== 'closed') beep(audio.current)
     await keepAwake()
     setEnabled(true)
   }, [keepAwake])
+
+  const disable = useCallback(async () => {
+    setEnabled(false)
+    setAwake(false)
+    const held = lock.current
+    lock.current = null
+    await held?.release().catch(() => undefined)
+  }, [])
 
   useEffect(() => {
     if (!enabled) return
@@ -115,7 +128,11 @@ export function useAlarm(message: string): AlarmState {
       flip = !flip
       document.title = flip ? `(!) ${message}` : BASE_TITLE
       if (!enabled) return
-      if (audio.current) beep(audio.current)
+      const context = audio.current
+      if (context && context.state !== 'closed') {
+        void context.resume().catch(() => undefined)
+        beep(context)
+      }
       navigator.vibrate?.([250, 120, 250])
     }
     ring()
@@ -129,10 +146,12 @@ export function useAlarm(message: string): AlarmState {
   useEffect(
     () => () => {
       void lock.current?.release().catch(() => undefined)
+      lock.current = null
       void audio.current?.close().catch(() => undefined)
+      audio.current = null
     },
     [],
   )
 
-  return { enabled, awake, enable }
+  return { enabled, awake, enable, disable }
 }

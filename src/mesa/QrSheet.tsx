@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import qrcode from 'qrcode-generator'
 import { scanUrl } from './logic'
 
@@ -27,7 +27,6 @@ type QrSheetProps = {
  * entrance QR for whoever has no table yet (next free table or the queue).
  */
 export function QrSheet({ token, openTables, origin, busy, onNewToken, onClose }: QrSheetProps) {
-  const [copied, setCopied] = useState(false)
   const tables = Array.from({ length: openTables }, (_, index) => index + 1)
   const entrance = token ? scanUrl(origin, token) : ''
   return (
@@ -35,31 +34,8 @@ export function QrSheet({ token, openTables, origin, busy, onNewToken, onClose }
       <div className="qr-sheet__head no-print">
         <p className="eyebrow">Salão</p>
         <h2 id="qr-sheet-title">QR Codes das mesas</h2>
-        {token ? (
-          <p className="muted">
-            Imprima e cole cada QR na sua mesa. Quem escaneia pega a mesa se estiver livre, ou volta para a sua. O QR da
-            entrada dá a próxima mesa livre ou a fila.
-          </p>
-        ) : (
-          <p className="muted">Gere o QR Code para imprimir a folha.</p>
-        )}
+        {!token && <p className="muted">Gere o QR Code para imprimir a folha.</p>}
         <div className="actions">
-          {token && (
-            <button type="button" className="btn" onClick={() => window.print()}>
-              Imprimir
-            </button>
-          )}
-          {token && (
-            <button
-              type="button"
-              className="btn btn--ghost"
-              onClick={() => {
-                void navigator.clipboard?.writeText(entrance).then(() => setCopied(true))
-              }}
-            >
-              {copied ? 'Copiado' : 'Copiar endereço da entrada'}
-            </button>
-          )}
           <button
             type="button"
             className={token ? 'btn btn--ghost' : 'btn'}
@@ -73,10 +49,10 @@ export function QrSheet({ token, openTables, origin, busy, onNewToken, onClose }
               onNewToken()
             }}
           >
-            {token ? 'Gerar novos QR Codes' : 'Gerar QR Code'}
+            Gerar QrCodes
           </button>
-          <button type="button" className="btn btn--ghost" onClick={onClose}>
-            Voltar ao painel
+          <button type="button" className="btn btn--ghost qr-sheet__back" aria-label="Voltar ao painel" onClick={onClose}>
+            <span aria-hidden="true">←</span>
           </button>
         </div>
         {token && openTables === 0 && <p className="alert">Nenhuma mesa aberta. Abra as mesas na aba Mesas.</p>}

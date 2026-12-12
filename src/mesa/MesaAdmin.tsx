@@ -1043,7 +1043,7 @@ function Panel({ user, desk }: PanelProps) {
       <button
         type="button"
         className={alarm.enabled ? 'btn btn--ghost' : 'btn'}
-        onClick={() => void alarm.enable()}
+        onClick={() => void (alarm.enabled ? alarm.disable() : alarm.enable())}
         aria-pressed={alarm.enabled}
       >
         {alarm.enabled ? 'Alertas ativos' : 'Ativar alertas'}
@@ -1062,16 +1062,10 @@ function Panel({ user, desk }: PanelProps) {
           Sem conexão. Pedidos, contas e chamados novos só aparecem quando a internet voltar.
         </p>
       )}
-      {!alarm.enabled ? (
-        <p className="mesa-admin__strip no-print" role="status" data-testid="alerts-off">
-          Alertas desligados: sem som, sem vibração e a tela pode apagar. Toque em "Ativar alertas".
+      {alarm.enabled && !alarm.awake && (
+        <p className="mesa-admin__strip no-print" role="status" data-testid="alerts-awake">
+          Este aparelho não mantém a tela acesa. Deixe o painel aberto e a tela ligada.
         </p>
-      ) : (
-        !alarm.awake && (
-          <p className="mesa-admin__strip no-print" role="status" data-testid="alerts-awake">
-            Este aparelho não mantém a tela acesa. Deixe o painel aberto e a tela ligada.
-          </p>
-        )
       )}
       {alarmText && (
         <p className="mesa-admin__alarm no-print" role="alert">
