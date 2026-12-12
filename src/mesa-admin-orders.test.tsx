@@ -91,7 +91,7 @@ describe('admin Pedidos: one tile per table, details on click', () => {
       [tab('m1', 1), tab('m2', 2, { approved: false })],
       [round('a1', 'm1', 'u1', 'Ana', 'pronto', 2800, 0), round('b1', 'm2', 'u2', 'Caio', 'enviado', 3000, 10)],
     )
-    expect(tiles()[0]).toHaveAccessibleName('Mesa 2, novo atendimento')
+    expect(tiles()[0]).toHaveAccessibleName('Mesa 2, Caio, novo atendimento')
     await user.click(tiles()[0])
     const card = tableCards()[0]
     expect(within(card).getByTestId('approval')).toHaveTextContent('Mesa 2')
@@ -119,18 +119,31 @@ describe('admin Pedidos: one tile per table, details on click', () => {
 })
 
 describe('admin Pedidos: blinking and editing', () => {
-  it('blinks a tile with something new until the admin opens it, and blinks again for something newer', async () => {
+  it('blinks softly until the order is accepted, and blinks again for an addition', async () => {
     const user = await openOrders([tab('m1', 1)], [round('a1', 'm1', 'u1', 'Ana', 'enviado', 3000, 0)])
     const mesa1 = () => screen.getByTestId('tile-m1')
     expect(mesa1()).toHaveClass('is-blinking')
     await user.click(mesa1())
+    expect(mesa1()).toHaveClass('is-blinking')
     await user.click(screen.getByRole('button', { name: 'Fechar' }))
-    expect(mesa1()).not.toHaveClass('is-blinking')
-    expect(mesa1()).toHaveClass('has-attention')
+    expect(mesa1()).toHaveClass('is-blinking')
     await act(async () => {
-      emit('tableOrders', [round('a1', 'm1', 'u1', 'Ana', 'enviado', 3000, 0), round('a2', 'm1', 'u1', 'Ana', 'enviado', 1000, 1)] as never)
+      emit('tableOrders', [round('a1', 'm1', 'u1', 'Ana', 'preparo', 3000, 0)] as never)
+    })
+    expect(mesa1()).not.toHaveClass('is-blinking')
+    await act(async () => {
+      emit('tableOrders', [round('a1', 'm1', 'u1', 'Ana', 'preparo', 3000, 0), round('a2', 'm1', 'u1', 'Ana', 'enviado', 1000, 1)] as never)
     })
     expect(mesa1()).toHaveClass('is-blinking')
+  })
+
+  it('shows the table number and the guest name on the tile, in a color fixed by the table', async () => {
+    await openOrders([tab('m1', 1), tab('m2', 2)], [round('a1', 'm1', 'u1', 'Ana', 'preparo', 3000, 0), round('b1', 'm2', 'u2', 'Caio', 'preparo', 1000, 1)])
+    expect(screen.getByTestId('tile-m1')).toHaveTextContent('Ana')
+    expect(screen.getByTestId('tile-m2')).toHaveTextContent('Caio')
+    const colorOf = (id: string) => (screen.getByTestId(id) as HTMLElement).style.getPropertyValue('--tile')
+    expect(colorOf('tile-m1')).not.toBe('')
+    expect(colorOf('tile-m1')).not.toBe(colorOf('tile-m2'))
   })
 
   it('lets the admin change an order before it is accepted and saves the new total', async () => {
@@ -154,10 +167,20 @@ describe('admin Pedidos: blinking and editing', () => {
     expect(firebaseMocks.updateDoc.mock.calls.at(-1)?.[1]).toMatchObject({ status: 'cancelado' })
   })
 
-  it('takes a ready order back to preparation', async () => {
-    const user = await openOrders([tab('m1', 1)], [round('a1', 'm1', 'u1', 'Ana', 'pronto', 3000, 0)], 1)
-    await user.click(screen.getByRole('button', { name: 'Voltar ao preparo' }))
-    await waitFor(() => expect(firebaseMocks.updateDoc).toHaveBeenCalled())
-    expect(firebaseMocks.updateDoc.mock.calls.at(-1)?.[1]).toMatchObject({ status: 'preparo' })
+  it('turns Aceitar into Pronto and Pronto into Concluir, which asks before freeing the table', async () => {
+    const user = await openOrders([tab('m1', 1)], [round('a1', 'm1', 'u1', 'Ana', 'enviado', 3000, 0)], 1)
+    expect(screen.getByRole('button', { name: 'Aceitar' })).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Pronto' })).toBeNull()
+    await act(async () => {
+      emit('tableOrders', [round('a1', 'm1', 'u1', 'Ana', 'preparo', 3000, 0)] as never)
+    })
+    expect(screen.queryByRole('button', { name: 'Aceitar' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Pronto' })).toBeVisible()
+    await act(async () => {
+      emit('tableOrders', [round('a1', 'm1', 'u1', 'Ana', 'pronto', 3000, 0)] as never)
+    })
+    expect(screen.queryByRole('button', { name: 'Voltar ao preparo' })).toBeNull()
+    await user.click(screen.getByRole('button', { name: 'Concluir' }))
+    expect(screen.getByText('Concluir o atendimento e liberar mesa?')).toBeVisible()
   })
 })

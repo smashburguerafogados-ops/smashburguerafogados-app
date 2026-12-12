@@ -136,13 +136,7 @@ type TakenTableStepProps = {
   closed: boolean
   called: boolean
   busy: boolean
-  /** A table the phone may take right now, or null (none free, or the queue goes first). */
-  freeTable: number | null
-  /** Another table is free but people are in line first. */
-  lineFirst: boolean
-  seating: boolean
   error: string
-  onSeat: () => void
   onJoin: () => void
   onCall: () => void
   onBrowse: () => void
@@ -155,11 +149,7 @@ export function TakenTableStep({
   closed,
   called,
   busy,
-  freeTable,
-  lineFirst,
-  seating,
   error,
-  onSeat,
   onJoin,
   onCall,
   onBrowse,
@@ -183,19 +173,9 @@ export function TakenTableStep({
           {error}
         </p>
       )}
-      {freeTable !== null && (
-        <button type="button" className="btn" disabled={busy || seating} onClick={onSeat}>
-          {seating ? 'Separando...' : `Sentar na Mesa ${freeTable} (livre)`}
-        </button>
-      )}
-      {freeTable === null && lineFirst && (
-        <p className="mesa-note" role="status">
-          Há mesa livre, mas tem gente na fila antes de você. A fila anda sozinha, por ordem de chegada.
-        </p>
-      )}
       {!closed && (
-        <button type="button" className={freeTable !== null ? 'btn btn--ghost' : 'btn'} disabled={busy} onClick={onJoin}>
-          Entrar com o código da mesa
+        <button type="button" className="btn" disabled={busy} onClick={onJoin}>
+          {`Entrar com o código da Mesa ${table}`}
         </button>
       )}
       {!called && (
@@ -234,11 +214,17 @@ export function JoinStep({ table: scanned, busy, error, onSubmit, onBack }: Join
     <form className="mesa-step" onSubmit={submit} aria-labelledby="mesa-join-title">
       <p className="eyebrow">Mesa compartilhada</p>
       <h1 id="mesa-join-title">Entrar na mesa</h1>
-      <p className="muted">Peça o número da mesa e o código de 4 dígitos para quem pegou a mesa. A conta é uma só.</p>
-      <label className="field">
-        <span>Número da mesa</span>
-        <input inputMode="numeric" value={table} onChange={(event) => setTable(event.target.value.replace(/\D/g, '').slice(0, 2))} />
-      </label>
+      <p className="muted">
+        {scanned
+          ? `Peça para quem pegou a Mesa ${scanned} o código de 4 dígitos. A conta é uma só.`
+          : 'Peça o número da mesa e o código de 4 dígitos para quem pegou a mesa. A conta é uma só.'}
+      </p>
+      {!scanned && (
+        <label className="field">
+          <span>Número da mesa</span>
+          <input inputMode="numeric" value={table} onChange={(event) => setTable(event.target.value.replace(/\D/g, '').slice(0, 2))} />
+        </label>
+      )}
       <label className="field">
         <span>Código</span>
         <input
