@@ -10,9 +10,10 @@
     "build:mesa": "tsc --noEmit && vite build --config vite.mesa.config.ts",
     "test:rules": "cd emulator && npm install --no-audit --no-fund && npm test",
     "preview": "vite preview",
-    "test": "vitest run",
+    "test": "node scripts/test.mjs",
     "check:identity": "node --experimental-strip-types scripts/identity-check.ts",
-    "check:firebase": "node scripts/connection-check.mjs"
+    "check:firebase": "node scripts/connection-check.mjs",
+    "demo:mesa": "node scripts/demo-mesa.mjs"
   },
   "dependencies": {
     "firebase": "^11.10.0",

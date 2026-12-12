@@ -12,7 +12,8 @@ https://smashburguerafogados-ops.github.io/smashburguerafogados-app/
 
 ```bash
 npm install
-npm test
+npm test                # Windows: runs Vitest from "C:\" (upper case). A lower-case "c:\" folder breaks every test file
+npm run demo:mesa       # table app + admin panel with sample data on the Firebase emulators (needs Java 21)
 npm run dev
 npm run build
 npm run check:identity
