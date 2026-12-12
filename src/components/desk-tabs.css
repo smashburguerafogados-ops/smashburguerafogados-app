@@ -29,3 +29,27 @@
   font-size: 0.8rem;
   text-align: center;
 }
+
+/* Activity on the tab you are not looking at: the tab blinks until you open it. */
+.desk-tabs button.is-blinking {
+  animation: desk-tab-blink 1s steps(2, jump-none) infinite;
+}
+
+@keyframes desk-tab-blink {
+  from {
+    background: var(--orange);
+    border-color: var(--orange);
+    color: var(--ink);
+  }
+  to {
+    background: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-tabs button.is-blinking {
+    animation: none;
+    border-width: 4px;
+    border-color: var(--orange);
+  }
+}

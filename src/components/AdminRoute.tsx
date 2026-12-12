@@ -76,6 +76,7 @@ function AdminDesk() {
             type="button"
             role="tab"
             aria-selected={view === tab.id}
+            className={tab.count > 0 && view !== tab.id ? 'is-blinking' : undefined}
             onClick={() => setView(tab.id)}
           >
             {tab.label}

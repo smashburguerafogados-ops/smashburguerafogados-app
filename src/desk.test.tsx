@@ -68,3 +68,20 @@ describe('unified admin desk', () => {
     expect(screen.queryByText(/chamado/)).not.toBeInTheDocument()
   })
 })
+
+describe('desk tabs blink on activity in the other view', () => {
+  it('blinks Mesas while you are on Delivery and Delivery while you are on Mesas, and stops once you open it', async () => {
+    const user = userEvent.setup()
+    await openDesk()
+    await act(async () => {
+      emit('orders', [makeOrder({ id: 'pedido-00001', status: 'novo' })])
+      emit('tableCalls', [{ id: 'u1', table: 4, name: 'Ana', reason: 'atendente' }])
+    })
+    expect(screen.getByRole('tab', { name: 'Mesas 1' })).toHaveClass('is-blinking')
+    expect(screen.getByRole('tab', { name: 'Delivery 1' })).not.toHaveClass('is-blinking')
+
+    await user.click(screen.getByRole('tab', { name: 'Mesas 1' }))
+    expect(screen.getByRole('tab', { name: 'Mesas 1' })).not.toHaveClass('is-blinking')
+    expect(screen.getByRole('tab', { name: 'Delivery 1' })).toHaveClass('is-blinking')
+  })
+})
