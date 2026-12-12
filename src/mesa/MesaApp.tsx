@@ -56,7 +56,6 @@ import {
   qrChanged,
   queuePosition,
   scanChoice,
-  freeTables,
   seatings,
   sessionLeftMs,
   sessionLive,
@@ -560,11 +559,7 @@ export function MesaApp() {
             closed={choice.kind === 'closed'}
             called={myCall !== null}
             busy={busy === 'call'}
-            freeTable={newcomerTable}
-            lineFirst={newcomerTable === null && freeTables(openTables, slots, tabs).length > 0}
-            seating={busy === 'take'}
             error={error}
-            onSeat={() => void take()}
             onJoin={() => {
               setError('')
               setStep('join')

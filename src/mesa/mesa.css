@@ -922,59 +922,66 @@
 }
 
 .mesa-tile {
+  --tile: var(--gold);
   position: relative;
   display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 2px;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 2px 10px;
   width: 100%;
-  min-height: 84px;
-  padding: 8px;
-  border: 2px solid var(--line);
-  background: var(--surface, #1a1512);
+  min-height: 78px;
+  padding: 10px 12px 10px 14px;
+  border: 2px solid var(--tile);
+  border-left-width: 10px;
+  background: color-mix(in srgb, var(--tile) 16%, var(--surface, #141416));
   color: var(--text);
   font: inherit;
+  text-align: left;
   cursor: pointer;
 }
 
 .mesa-tile strong {
+  min-width: 34px;
+  color: var(--tile);
   font-family: var(--font-display);
   font-size: 2rem;
   line-height: 1;
 }
 
+.mesa-tile__name {
+  overflow: hidden;
+  font-size: 0.92rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .mesa-tile small {
+  grid-column: 2;
   font-size: 0.72rem;
   font-weight: 700;
 }
 
-.mesa-tile.has-attention {
-  border-color: var(--gold);
-  box-shadow: inset 0 0 0 2px var(--gold);
-}
-
-.mesa-tile.is-warn {
-  border-color: var(--gold);
-  background: var(--gold-soft);
+.mesa-tile.is-warn small {
+  color: var(--gold);
 }
 
 .mesa-tile.is-late {
-  border-color: var(--closed);
-  background: rgba(200, 60, 40, 0.22);
+  box-shadow: inset 0 0 0 2px var(--closed);
 }
 
+/* Soft pulse in the table color while something waits for the admin. */
 .mesa-tile.is-blinking {
-  animation: mesa-tile-blink 1s steps(2, jump-none) infinite;
+  animation: mesa-tile-pulse 1.8s ease-in-out infinite;
 }
 
-@keyframes mesa-tile-blink {
-  from {
-    background: var(--orange);
-    color: var(--ink);
+@keyframes mesa-tile-pulse {
+  0%,
+  100% {
+    background: color-mix(in srgb, var(--tile) 14%, var(--surface, #141416));
   }
-  to {
-    background: var(--surface, #1a1512);
-    color: var(--text);
+  50% {
+    background: color-mix(in srgb, var(--tile) 55%, var(--surface, #141416));
   }
 }
 
@@ -982,8 +989,36 @@
   .mesa-tile.is-blinking {
     animation: none;
     border-width: 5px;
-    border-color: var(--orange);
+    border-left-width: 12px;
   }
+}
+
+.mesa-round__actions {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.mesa-round__actions .btn {
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  text-align: center;
+}
+
+.mesa-round__actions .mesa-round__main {
+  min-height: 52px;
+  font-size: 0.9rem;
+}
+
+.mesa-round__grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mesa-round__grid .btn:only-child {
+  grid-column: 1 / -1;
 }
 
 .mesa-admin__delay {
@@ -1020,4 +1055,21 @@
 
 .mesa-edit__add .field {
   flex: 1;
+}
+
+.mesa-detail__actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.mesa-detail__actions .btn {
+  width: 100%;
+  min-height: 44px;
+  margin: 0;
+  text-align: center;
+}
+
+.mesa-detail__actions .btn:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
 }

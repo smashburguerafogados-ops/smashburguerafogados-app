@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { onAuthStateChanged, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
 import { doc, getDoc } from 'firebase/firestore'
@@ -193,6 +193,16 @@ function namesOf(tab: Tab, sessions: TableSession[], orders: TableOrder[]): stri
   return tabNames(tab, sessions, orders).join(', ')
 }
 
+/** One fixed color per table, so neighbors are easy to tell apart at a glance. */
+const TILE_COLORS = ['#e3b15a', '#4fb3f0', '#3ecf6e', '#e86a92', '#a98bf5', '#f08a4b', '#35c9c0', '#d4d44f']
+
+function tileColor(tab: Tab | undefined, position: number): string {
+  const number = tab?.state === 'mesa' ? tab.table : 8 + position
+  return TILE_COLORS[(Math.max(number, 1) - 1) % TILE_COLORS.length]
+}
+
+const isLive = (order: TableOrder) => order.status === 'enviado' || order.status === 'preparo' || order.status === 'pronto'
+
 function placeOf(tab: Tab | undefined, position: number): string {
   if (!tab) return 'Atendimento'
   if (tab.state === 'mesa' || (tab.state === 'fechado' && tab.table > 0)) return `Mesa ${tab.table}`
@@ -275,7 +285,7 @@ function CloseDialog({ tab, orders, names, onClose, onDone }: CloseDialogProps) 
 
   return (
     <Overlay label={`Encerrar ${placeOf(tab, 0)}`} onClose={onClose} variant="popup">
-      <p className="eyebrow">Encerrar atendimento</p>
+      <p className="eyebrow">Concluir o atendimento e liberar mesa?</p>
       <h2>{placeOf(tab, 0)}</h2>
       {names.length > 0 && <p className="muted">{names.join(', ')}</p>}
       {people.length === 0 ? (
@@ -852,6 +862,7 @@ function Panel({ user, desk }: PanelProps) {
     const expected = order.items.map((item) => (order.status === 'enviado' && prices ? expectedLineCents(item, prices) : null))
     const flagged = order.items.some((item, index) => expected[index] !== null && expected[index] !== item.priceCents)
     const qty = order.items.reduce((sum, item) => sum + item.qty, 0)
+    const allReady = tab !== undefined && ordersOf(tab.id).filter(isLive).every((entry) => entry.status === 'pronto')
     return (
       <section
         key={order.id}
@@ -884,65 +895,53 @@ function Panel({ user, desk }: PanelProps) {
             </li>
           ))}
         </ul>
-        <div className="actions">
-          {order.status === 'enviado' && (
-            <>
-              {first ? (
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!seated || busy === order.id}
-                  onClick={() => void run(order.id, () => approveFirstOrder(order.tabId, order.id), 'Não foi possível aprovar.')}
-                >
-                  {seated ? 'Aprovar' : 'Aguardando mesa'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn"
-                  disabled={!seated || held || busy === order.id}
-                  onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'preparo'), 'Não foi possível aceitar.')}
-                >
-                  {held ? 'Aprove o primeiro pedido' : seated ? 'Aceitar' : 'Aguardando mesa'}
-                </button>
-              )}
-              <button type="button" className="btn btn--ghost" onClick={() => setEditing(order)}>
-                Editar
-              </button>
-              <button type="button" className="btn btn--ghost" onClick={() => setRefusing(order)}>
-                Recusar
-              </button>
-            </>
-          )}
-          {order.status === 'preparo' && (
-            <>
+        <div className="mesa-round__actions">
+          {order.status === 'enviado' &&
+            (first ? (
               <button
                 type="button"
-                className="btn"
-                disabled={busy === order.id}
-                onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'pronto'), 'Não foi possível marcar pronto.')}
+                className="btn mesa-round__main"
+                disabled={!seated || busy === order.id}
+                onClick={() => void run(order.id, () => approveFirstOrder(order.tabId, order.id), 'Não foi possível aprovar.')}
               >
-                Pronto
+                {seated ? 'Aprovar' : 'Aguardando mesa'}
               </button>
-              <button type="button" className="btn btn--ghost" onClick={() => setEditing(order)}>
-                Editar
+            ) : (
+              <button
+                type="button"
+                className="btn mesa-round__main"
+                disabled={!seated || held || busy === order.id}
+                onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'preparo'), 'Não foi possível aceitar.')}
+              >
+                {held ? 'Aprove o primeiro pedido' : seated ? 'Aceitar' : 'Aguardando mesa'}
               </button>
-            </>
-          )}
-          {order.status === 'pronto' && (
+            ))}
+          {order.status === 'preparo' && (
             <button
               type="button"
-              className="btn btn--ghost"
+              className="btn mesa-round__main"
               disabled={busy === order.id}
-              onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'preparo'), 'Não foi possível voltar ao preparo.')}
+              onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'pronto'), 'Não foi possível marcar pronto.')}
             >
-              Voltar ao preparo
+              Pronto
             </button>
           )}
-          {(order.status === 'preparo' || order.status === 'pronto') && (
-            <button type="button" className="btn btn--ghost" onClick={() => setRefusing(order)}>
-              Cancelar
+          {order.status === 'pronto' && tab && allReady && (
+            <button type="button" className="btn mesa-round__main" onClick={() => setClosing(tab)}>
+              Concluir
             </button>
+          )}
+          {(order.status === 'enviado' || order.status === 'preparo' || order.status === 'pronto') && (
+            <div className="mesa-round__grid">
+              {order.status !== 'pronto' && (
+                <button type="button" className="btn btn--ghost" onClick={() => setEditing(order)}>
+                  Editar
+                </button>
+              )}
+              <button type="button" className="btn btn--ghost" onClick={() => setRefusing(order)}>
+                {order.status === 'enviado' ? 'Recusar' : 'Cancelar'}
+              </button>
+            </div>
           )}
         </div>
       </section>
@@ -953,9 +952,11 @@ function Panel({ user, desk }: PanelProps) {
     const { tab } = group
     const place = placeOf(tab, positionOf(tab))
     const sig = tab ? sigOf(tab) : ''
-    const blinking = sig !== '' && seen[group.tabId] !== sig
     const delay = tab ? delayOf(tab, ordersOf(tab.id), now) : null
     const fresh = pendingOrders(group.orders).length > 0
+    /* Blinks while an order (or an addition) waits for Aceitar, and for other news until the admin opens the card. */
+    const blinking = fresh || (sig !== '' && seen[group.tabId] !== sig)
+    const guest = tab ? namesOf(tab, sessions, ordersOf(tab.id)) : ''
     const hint = approval
       ? 'novo atendimento'
       : fresh
@@ -973,11 +974,13 @@ function Panel({ user, desk }: PanelProps) {
         <button
           type="button"
           className={`mesa-tile${sig ? ' has-attention' : ''}${blinking ? ' is-blinking' : ''}${delay ? ` is-${delay.level}` : ''}`}
-          aria-label={hint ? `${place}, ${hint}` : place}
+          style={{ '--tile': tileColor(tab, positionOf(tab)) } as CSSProperties}
+          aria-label={`${place}${guest ? `, ${guest}` : ''}${hint ? `, ${hint}` : ''}`}
           data-testid={`tile-${group.tabId}`}
           onClick={() => setOpenTabId(group.tabId)}
         >
           <strong>{label}</strong>
+          <span className="mesa-tile__name">{guest || 'Sem nome'}</span>
           {delay && <small>{delay.minutes} min</small>}
         </button>
       </li>
@@ -1408,9 +1411,11 @@ function Panel({ user, desk }: PanelProps) {
                       Conta vista
                     </button>
                   )}
-                  <button type="button" className="btn" onClick={() => setClosing(tab)}>
-                    Encerrar atendimento
-                  </button>
+                  {liveRounds.length === 0 && (
+                    <button type="button" className="btn" onClick={() => setClosing(tab)}>
+                      Concluir
+                    </button>
+                  )}
                   {tab.state === 'mesa' && (
                     <button type="button" className="btn btn--ghost" onClick={() => setMoving(tab)}>
                       Mudar de mesa
