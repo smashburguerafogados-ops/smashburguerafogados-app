@@ -1,0 +1,10 @@
+# Keep line endings as LF in the working copy on every OS.
+# The tests read CSS and sources with "\n", so CRLF from Windows breaks them.
+* text=auto eol=lf
+
+# Binary files are never converted.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.mp4 binary
+*.webmanifest text eol=lf
