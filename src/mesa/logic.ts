@@ -65,6 +65,10 @@ export type TableOrder = {
   status: TableOrderStatus
   reason: string
   createdAtMs: number
+  /** Last server write, when the panel knows it. Orders from before the panel read it have none. */
+  updatedAtMs?: number | null
+  /** The staff changed the items after the customer sent the order. */
+  staffEdited?: boolean
   /** Written on this phone and not yet confirmed by the server. */
   pending?: boolean
 }
@@ -568,4 +572,76 @@ export function expectedLineCents(item: TableOrderItem, prices: PriceList): numb
     cents += entry.extras[extra]
   }
   return cents
+}
+
+/** How long the panel waits before it nudges (warn) and before it shouts (late), in minutes. */
+export const DELAY_MINUTES = {
+  /** A round the admin has not accepted. */
+  enviado: { warn: 3, late: 6 },
+  /** Accepted, not marked ready. */
+  preparo: { warn: 20, late: 30 },
+  /** Ready, not yet at the table. */
+  pronto: { warn: 5, late: 10 },
+  /** The bill was asked for and nobody answered. */
+  conta: { warn: 2, late: 5 },
+  /** Seated, nothing ordered yet. */
+  parada: { warn: 10, late: 20 },
+} as const
+
+export type DelayLevel = 'warn' | 'late'
+export type Delay = { level: DelayLevel; reason: string; minutes: number }
+
+function levelFor(kind: keyof typeof DELAY_MINUTES, ms: number): DelayLevel | null {
+  const minutes = ms / 60_000
+  if (minutes >= DELAY_MINUTES[kind].late) return 'late'
+  if (minutes >= DELAY_MINUTES[kind].warn) return 'warn'
+  return null
+}
+
+/** The worst delay of an atendimento, or null when everything is on time. */
+export function delayOf(tab: Tab, orders: TableOrder[], now: number): Delay | null {
+  const found: Array<Delay & { rank: number }> = []
+  const add = (kind: keyof typeof DELAY_MINUTES, since: number | null, reason: string) => {
+    if (since === null || since <= 0) return
+    const level = levelFor(kind, now - since)
+    if (level) found.push({ level, reason, minutes: Math.floor((now - since) / 60_000), rank: level === 'late' ? 2 : 1 })
+  }
+  const own = orders.filter((order) => order.tabId === tab.id)
+  for (const order of own) {
+    if (order.pending) continue
+    if (order.status === 'enviado') add('enviado', order.createdAtMs, 'Pedido sem aceite')
+    if (order.status === 'preparo') add('preparo', order.updatedAtMs ?? order.createdAtMs, 'Pedido demorando no preparo')
+    if (order.status === 'pronto') add('pronto', order.updatedAtMs ?? order.createdAtMs, 'Pedido pronto, não entregue')
+  }
+  if (tab.billRequested && !tab.billAck) add('conta', tab.billRequestedAtMs, 'Conta pedida sem resposta')
+  if (tab.state === 'mesa' && !own.some((order) => liveOrders([order]).length > 0 || order.status === 'pronto') && !tab.billRequested) {
+    if (!own.some((order) => order.status !== 'cancelado' && order.status !== 'recusado')) add('parada', tab.seatedAtMs, 'Mesa sentada sem pedido')
+  }
+  found.sort((a, b) => b.rank - a.rank || b.minutes - a.minutes)
+  const worst = found[0]
+  return worst ? { level: worst.level, reason: worst.reason, minutes: worst.minutes } : null
+}
+
+/** What the admin changes in one line of a round. */
+export type ItemEdit =
+  | { kind: 'qty'; index: number; qty: number }
+  | { kind: 'remove'; index: number }
+  | { kind: 'add'; item: TableOrderItem }
+
+/** The items after the edits, and what they cost. Quantities below 1 drop the line. */
+export function editItems(items: TableOrderItem[], edits: ItemEdit[]): { items: TableOrderItem[]; totalCents: number } {
+  let next = items.map((item) => ({ ...item }))
+  for (const edit of edits) {
+    if (edit.kind === 'qty') next = next.map((item, index) => (index === edit.index ? { ...item, qty: edit.qty } : item))
+    else if (edit.kind === 'remove') next = next.filter((_, index) => index !== edit.index)
+    else next = [...next, { ...edit.item }]
+  }
+  next = next.filter((item) => item.qty >= 1)
+  return { items: next, totalCents: next.reduce((sum, item) => sum + item.priceCents * item.qty, 0) }
+}
+
+/** What would make this atendimento blink on the panel: new rounds, the bill, a call, a delay. Empty when quiet. */
+export function attentionSignature(parts: { pending: string[]; bill: boolean; call: boolean; approval: boolean; late: boolean }): string {
+  if (parts.pending.length === 0 && !parts.bill && !parts.call && !parts.approval && !parts.late) return ''
+  return [parts.pending.slice().sort().join(','), parts.bill ? 'b' : '', parts.call ? 'c' : '', parts.approval ? 'a' : '', parts.late ? 'l' : ''].join('|')
 }

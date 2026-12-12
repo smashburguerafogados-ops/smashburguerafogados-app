@@ -296,6 +296,7 @@ export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, o
                         {order.id !== person.endedBy && (order.status === 'recusado' || order.status === 'cancelado') && order.reason ? ` · ${order.reason}` : ''}
                       </span>
                     </p>
+                    {order.staffEdited && <p className="muted">Alterado pela equipe.</p>}
                     <ul className="order-items">
                       {order.items.map((item, index) => (
                         <li key={`${item.productId}-${index}`}>

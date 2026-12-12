@@ -9,6 +9,7 @@ import { applyDocumentTheme } from '../lib/theme'
 import { auth, authReady, db } from '../lib/firebase'
 import type { SalonStatus, StaffCall } from './shared'
 import { watchRemoteCatalog } from '../lib/remoteCatalog'
+import type { Product } from '../data/catalog'
 import { useOnline } from './useOnline'
 import {
   ADMIN_WINDOW_MS,
@@ -16,6 +17,7 @@ import {
   approveFirstOrder,
   clearCall,
   closeTab,
+  editTableOrder,
   expireTab,
   moveTab,
   removeFromQueue,
@@ -45,9 +47,12 @@ import {
   ADMIN_STATUS,
   PAYMENT_LABEL,
   QR_ORIGIN,
+  attentionSignature,
   bySlot,
   canReopen,
   countsAsRevenue,
+  delayOf,
+  editItems,
   expectedLineCents,
   formatClock,
   formatDayClock,
@@ -73,6 +78,7 @@ import {
   tableFree,
   byId,
   type PersonItems,
+  type TableOrderItem,
   type TableGroup,
   type PriceList,
   type Tab,
@@ -507,6 +513,107 @@ function NamesDialog({ tab, sessions, orders, onClose, onDone, onRemove }: Names
   )
 }
 
+type EditOrderDialogProps = {
+  order: TableOrder
+  products: Product[]
+  onClose: () => void
+  onDone: (items: TableOrderItem[], totalCents: number) => Promise<void>
+}
+
+/** The admin fixes a round before it reaches the table: quantities, removing a line, adding something from the cardápio. */
+function EditOrderDialog({ order, products, onClose, onDone }: EditOrderDialogProps) {
+  const [items, setItems] = useState<TableOrderItem[]>(order.items)
+  const [pick, setPick] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const total = editItems(items, []).totalCents
+  const changed = JSON.stringify(items) !== JSON.stringify(order.items)
+
+  function add() {
+    const product = products.find((entry) => entry.id === pick)
+    if (!product) return
+    const same = items.findIndex((item) => item.productId === product.id && !item.note && !(item.extraIds?.length))
+    setItems(
+      same >= 0
+        ? editItems(items, [{ kind: 'qty', index: same, qty: items[same].qty + 1 }]).items
+        : editItems(items, [{ kind: 'add', item: { productId: product.id, name: product.name, priceCents: Math.round(product.price * 100), qty: 1, note: '' } }]).items,
+    )
+    setPick('')
+  }
+
+  async function save() {
+    setBusy(true)
+    setError('')
+    try {
+      await onDone(items, total)
+      onClose()
+    } catch {
+      setError('Não foi possível salvar o pedido.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Overlay label="Editar pedido" onClose={onClose} variant="popup">
+      <h2>Editar pedido de {order.customerName}</h2>
+      <ul className="order-items mesa-edit__items">
+        {items.map((item, index) => (
+          <li key={`${item.productId}-${index}`}>
+            <span>
+              {item.name}
+              {item.note && <em> · Obs.: {item.note}</em>}
+            </span>
+            <span className="mesa-edit__qty">
+              <button type="button" className="btn btn--ghost" aria-label={`Menos um ${item.name}`} onClick={() => setItems(editItems(items, [{ kind: 'qty', index, qty: item.qty - 1 }]).items)}>
+                −
+              </button>
+              <strong>{item.qty}</strong>
+              <button type="button" className="btn btn--ghost" aria-label={`Mais um ${item.name}`} onClick={() => setItems(editItems(items, [{ kind: 'qty', index, qty: item.qty + 1 }]).items)}>
+                +
+              </button>
+              <button type="button" className="text-btn" aria-label={`Remover ${item.name}`} onClick={() => setItems(editItems(items, [{ kind: 'remove', index }]).items)}>
+                Remover
+              </button>
+            </span>
+          </li>
+        ))}
+      </ul>
+      {items.length === 0 && <p className="muted">Sem itens, o pedido é cancelado.</p>}
+      <div className="mesa-edit__add">
+        <label className="field">
+          <span>Adicionar item</span>
+          <select value={pick} onChange={(event) => setPick(event.target.value)}>
+            <option value="">Escolha no cardápio</option>
+            {products.map((product) => (
+              <option key={product.id} value={product.id}>
+                {product.name} · {formatPrice(Math.round(product.price * 100))}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button type="button" className="btn btn--ghost" disabled={!pick} onClick={add}>
+          Adicionar
+        </button>
+      </div>
+      <p className="mesa-admin__total">Total do pedido: {formatPrice(total)}</p>
+      {error && (
+        <p className="alert" role="alert">
+          {error}
+        </p>
+      )}
+      <div className="actions">
+        <button type="button" className="btn" disabled={busy || !changed} onClick={() => void save()}>
+          {items.length === 0 ? 'Cancelar o pedido' : 'Salvar alterações'}
+        </button>
+        <button type="button" className="btn btn--ghost" onClick={onClose}>
+          Voltar
+        </button>
+      </div>
+    </Overlay>
+  )
+}
+
 type RefuseDialogProps = { order: TableOrder; onClose: () => void; onDone: (reason: string) => Promise<void> }
 
 /** Refuses a new order, or cancels one already accepted (in preparation or ready). Either way the customer sees why. */
@@ -568,6 +675,10 @@ function Panel({ user, desk }: PanelProps) {
   const [token, setToken] = useState('')
   const [closing, setClosing] = useState<Tab | null>(null)
   const [refusing, setRefusing] = useState<TableOrder | null>(null)
+  const [editing, setEditing] = useState<TableOrder | null>(null)
+  const [openTabId, setOpenTabId] = useState<string | null>(null)
+  const [seen, setSeen] = useState<Record<string, string>>({})
+  const [products, setProducts] = useState<Product[]>([])
   const [moving, setMoving] = useState<Tab | null>(null)
   const [naming, setNaming] = useState<Tab | null>(null)
   const [bulkOpen, setBulkOpen] = useState(false)
@@ -602,7 +713,10 @@ function Panel({ user, desk }: PanelProps) {
       watchStatus(setStatus, () => undefined),
       watchPrices(setPrices, () => undefined),
       watchRemoteCatalog(
-        (catalog) => setMenuPrices(priceList(catalog.products)),
+        (catalog) => {
+          setMenuPrices(priceList(catalog.products))
+          setProducts(catalog.products.filter((product) => product.available))
+        },
         () => undefined,
       ),
     ]
@@ -649,6 +763,18 @@ function Panel({ user, desk }: PanelProps) {
     const tab = tabMap.get(order.tabId)
     if (tab && !approvals.has(tab.id) && needsApproval(tab, orders)) approvals.set(tab.id, order)
   }
+  const callAt = (tab: Tab) => tab.state === 'mesa' && calls.some((call) => call.table === tab.table)
+  const sigOf = (tab: Tab) => {
+    const delay = delayOf(tab, ordersOf(tab.id), now)
+    return attentionSignature({
+      pending: pendingOrders(ordersOf(tab.id)).map((order) => order.id),
+      bill: tab.billRequested && !tab.billAck,
+      call: callAt(tab),
+      approval: approvals.has(tab.id),
+      late: delay?.level === 'late',
+    })
+  }
+  const lateTabs = openTabs.filter((tab) => delayOf(tab, ordersOf(tab.id), now)?.level === 'late' && seen[tab.id] !== sigOf(tab))
   const firstOrders = new Set([...approvals.values()].map((order) => order.id))
   const regularOrders = newOrders.length - firstOrders.size
   const alarmText = [
@@ -656,11 +782,12 @@ function Panel({ user, desk }: PanelProps) {
     regularOrders > 0 ? `${regularOrders} ${regularOrders === 1 ? 'pedido novo' : 'pedidos novos'}` : '',
     bills.length > 0 ? `${bills.length} ${bills.length === 1 ? 'conta pedida' : 'contas pedidas'}` : '',
     calls.length > 0 ? `${calls.length} ${calls.length === 1 ? 'chamado' : 'chamados'}` : '',
+    lateTabs.length > 0 ? `${lateTabs.length} ${lateTabs.length === 1 ? 'mesa demorando' : 'mesas demorando'}` : '',
   ]
     .filter(Boolean)
     .join(' · ')
   const alarm = useAlarm(alarmText)
-  const attention = approvals.size + regularOrders + bills.length + calls.length
+  const attention = approvals.size + regularOrders + bills.length + calls.length + lateTabs.length
   const reportAttention = desk?.onAttention
   useEffect(() => {
     reportAttention?.(attention)
@@ -676,6 +803,21 @@ function Panel({ user, desk }: PanelProps) {
   const history = tabs
     .filter((tab) => tab.state === 'fechado' && (tab.totalCents > 0 || ordersOf(tab.id).length > 0))
     .sort((a, b) => (b.closedAtMs ?? 0) - (a.closedAtMs ?? 0))
+  const billOnly = openTabs
+    .filter((tab) => tab.billRequested && !kitchenTables.some((entry) => entry.group.tabId === tab.id))
+    .map((tab) => ({
+      group: { tabId: tab.id, tab, orders: [], people: [], totalCents: tabTotal(ordersOf(tab.id)), waitingCents: 0 } as TableGroup,
+      approval: false,
+      fresh: false,
+      place: tab.state === 'mesa' ? tab.table : 1000 + positionOf(tab),
+    }))
+  const tileList = [...kitchenTables, ...billOnly]
+  const detail = openTabId ? tileList.find((entry) => entry.group.tabId === openTabId) : undefined
+  const openSig = detail?.group.tab ? sigOf(detail.group.tab) : ''
+  useEffect(() => {
+    if (!openTabId) return
+    setSeen((prev) => (prev[openTabId] === openSig ? prev : { ...prev, [openTabId]: openSig }))
+  }, [openTabId, openSig])
   const slotMap = bySlot(slots)
   const highest = Math.max(openTables, ...openTabs.filter((tab) => tab.state === 'mesa').map((tab) => tab.table), 0)
   const tableNumbers = Array.from({ length: highest }, (_, index) => index + 1)
@@ -726,6 +868,7 @@ function Panel({ user, desk }: PanelProps) {
             {formatClock(order.createdAtMs)} · {qty} {qty === 1 ? 'item' : 'itens'}
           </span>
           <span className={`mesa-chip is-${order.status}`}>{first ? 'Aprovar' : ADMIN_STATUS[order.status]}</span>
+          {order.staffEdited && <span className="mesa-chip">Editado</span>}
         </p>
         <ul className="order-items">
           {order.items.map((item, index) => (
@@ -763,22 +906,39 @@ function Panel({ user, desk }: PanelProps) {
                   {held ? 'Aprove o primeiro pedido' : seated ? 'Aceitar' : 'Aguardando mesa'}
                 </button>
               )}
+              <button type="button" className="btn btn--ghost" onClick={() => setEditing(order)}>
+                Editar
+              </button>
               <button type="button" className="btn btn--ghost" onClick={() => setRefusing(order)}>
                 Recusar
               </button>
             </>
           )}
           {order.status === 'preparo' && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                disabled={busy === order.id}
+                onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'pronto'), 'Não foi possível marcar pronto.')}
+              >
+                Pronto
+              </button>
+              <button type="button" className="btn btn--ghost" onClick={() => setEditing(order)}>
+                Editar
+              </button>
+            </>
+          )}
+          {order.status === 'pronto' && (
             <button
               type="button"
-              className="btn"
+              className="btn btn--ghost"
               disabled={busy === order.id}
-              onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'pronto'), 'Não foi possível marcar pronto.')}
+              onClick={() => void run(order.id, () => setTableOrderStatus(order.id, 'preparo'), 'Não foi possível voltar ao preparo.')}
             >
-              Pronto
+              Voltar ao preparo
             </button>
           )}
-          {order.status === 'pronto' && <p className="muted">Indo para a mesa.</p>}
           {(order.status === 'preparo' || order.status === 'pronto') && (
             <button type="button" className="btn btn--ghost" onClick={() => setRefusing(order)}>
               Cancelar
@@ -789,12 +949,47 @@ function Panel({ user, desk }: PanelProps) {
     )
   }
 
+  function tile({ group, approval }: { group: TableGroup; approval: boolean }) {
+    const { tab } = group
+    const place = placeOf(tab, positionOf(tab))
+    const sig = tab ? sigOf(tab) : ''
+    const blinking = sig !== '' && seen[group.tabId] !== sig
+    const delay = tab ? delayOf(tab, ordersOf(tab.id), now) : null
+    const fresh = pendingOrders(group.orders).length > 0
+    const hint = approval
+      ? 'novo atendimento'
+      : fresh
+        ? 'pedido novo'
+        : tab?.billRequested && !tab.billAck
+          ? 'conta pedida'
+          : tab && callAt(tab)
+            ? 'chamou o atendente'
+            : delay
+              ? delay.reason
+              : ''
+    const label = tab?.state === 'mesa' ? String(tab.table) : `F${positionOf(tab) || ''}`
+    return (
+      <li key={group.tabId}>
+        <button
+          type="button"
+          className={`mesa-tile${sig ? ' has-attention' : ''}${blinking ? ' is-blinking' : ''}${delay ? ` is-${delay.level}` : ''}`}
+          aria-label={hint ? `${place}, ${hint}` : place}
+          data-testid={`tile-${group.tabId}`}
+          onClick={() => setOpenTabId(group.tabId)}
+        >
+          <strong>{label}</strong>
+          {delay && <small>{delay.minutes} min</small>}
+        </button>
+      </li>
+    )
+  }
+
   function tableCard({ group, approval }: { group: TableGroup; approval: boolean }) {
     const { tab } = group
     const place = placeOf(tab, positionOf(tab))
     const fresh = pendingOrders(group.orders).length
     const firstOrder = approvals.get(group.tabId)
-    const names = group.people.map((person) => person.name).join(', ')
+    const names = group.people.length > 0 ? group.people.map((person) => person.name).join(', ') : tab ? namesOf(tab, sessions, ordersOf(tab.id)) : ''
     return (
       <li key={group.tabId} className={`mesa-table${fresh > 0 ? ' has-new' : ''}${approval ? ' is-approval' : ''}`} aria-label={`${place}, pedidos`}>
         {approval && firstOrder && (
@@ -807,7 +1002,8 @@ function Panel({ user, desk }: PanelProps) {
         <div className="mesa-table__head">
           {!approval && <strong>{place}</strong>}
           <span className="mesa-table__names">
-            {group.people.length === 1 ? '1 nome' : `${group.people.length} nomes`} · {names}
+            {group.people.length > 0 && <>{group.people.length === 1 ? '1 nome' : `${group.people.length} nomes`} · </>}
+            {names}
           </span>
           {fresh > 0 && !approval && <span className="mesa-table__badge">{fresh === 1 ? '1 pedido novo' : `${fresh} pedidos novos`}</span>}
         </div>
@@ -1112,7 +1308,7 @@ function Panel({ user, desk }: PanelProps) {
 
           {section === 'pedidos' && (
             <section aria-label="Pedidos" className="mesa-admin__section">
-              {kitchenTables.length === 0 ? <p className="muted">Nenhum pedido em aberto.</p> : <ul className="mesa-admin__orders">{kitchenTables.map(tableCard)}</ul>}
+              {tileList.length === 0 ? <p className="muted">Nenhum pedido em aberto.</p> : <ul className="mesa-tiles">{tileList.map(tile)}</ul>}
             </section>
           )}
 
@@ -1191,6 +1387,80 @@ function Panel({ user, desk }: PanelProps) {
             </section>
           )}
         </>
+      )}
+      {detail && detail.group.tab && (
+        <Overlay label={`${placeOf(detail.group.tab, positionOf(detail.group.tab))}, detalhes`} onClose={() => setOpenTabId(null)} variant="drawer">
+          <h2>{placeOf(detail.group.tab, positionOf(detail.group.tab))}</h2>
+          {(() => {
+            const tab = detail.group.tab
+            const delay = delayOf(tab, ordersOf(tab.id), now)
+            const liveRounds = ordersOf(tab.id).filter((order) => order.status === 'enviado' || order.status === 'preparo' || order.status === 'pronto')
+            return (
+              <>
+                {delay && (
+                  <p className={`mesa-admin__delay is-${delay.level}`} role="status">
+                    {delay.reason} · {delay.minutes} min
+                  </p>
+                )}
+                {tab.billRequested && !tab.billAck && (
+                  <p className="mesa-admin__delay is-warn" role="status">
+                    Conta pedida{tab.billRequestedAtMs ? ` às ${formatClock(tab.billRequestedAtMs)}` : ''}.
+                  </p>
+                )}
+                <ul className="mesa-admin__orders">{tableCard(detail)}</ul>
+                <div className="actions mesa-detail__actions">
+                  {tab.billRequested && !tab.billAck && (
+                    <button type="button" className="btn" disabled={busy === `ack-${tab.id}`} onClick={() => void run(`ack-${tab.id}`, () => ackBill(tab.id), 'Não foi possível registrar.')}>
+                      Conta vista
+                    </button>
+                  )}
+                  <button type="button" className="btn" onClick={() => setClosing(tab)}>
+                    Encerrar atendimento
+                  </button>
+                  {tab.state === 'mesa' && (
+                    <button type="button" className="btn btn--ghost" onClick={() => setMoving(tab)}>
+                      Mudar de mesa
+                    </button>
+                  )}
+                  <button type="button" className="btn btn--ghost" onClick={() => setNaming(tab)}>
+                    Editar nomes
+                  </button>
+                  {liveRounds.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn--ghost"
+                      disabled={busy === `cancel-${tab.id}`}
+                      onClick={() => {
+                        if (!window.confirm(`Cancelar todos os ${liveRounds.length} pedidos em andamento desta mesa?`)) return
+                        void run(
+                          `cancel-${tab.id}`,
+                          async () => {
+                            for (const order of liveRounds) await setTableOrderStatus(order.id, 'cancelado', 'Cancelado pelo atendente.')
+                          },
+                          'Não foi possível cancelar os pedidos.',
+                        )
+                      }}
+                    >
+                      Cancelar todos os pedidos
+                    </button>
+                  )}
+                </div>
+              </>
+            )
+          })()}
+        </Overlay>
+      )}
+      {editing && (
+        <EditOrderDialog
+          order={editing}
+          products={products}
+          onClose={() => setEditing(null)}
+          onDone={(items, total) =>
+            items.length === 0
+              ? setTableOrderStatus(editing.id, 'cancelado', 'Pedido ajustado pela equipe.')
+              : editTableOrder(editing.id, items, total)
+          }
+        />
       )}
       {closing && (
         <CloseDialog
