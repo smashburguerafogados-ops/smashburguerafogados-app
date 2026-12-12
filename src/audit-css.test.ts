@@ -85,6 +85,12 @@ describe('menu grid', () => {
 })
 
 describe('older browsers', () => {
+  it('keeps iOS from inflating text when the phone is rotated', () => {
+    const html = rule(read('index.css'), 'html')
+    expect(html).toMatch(/-webkit-text-size-adjust:\s*100%/)
+    expect(html).toMatch(/(?<!-webkit-)text-size-adjust:\s*100%/)
+  })
+
   it('uses dvh only after a vh fallback', () => {
     for (const css of [read('menu.css'), read('index.css')]) {
       for (const match of css.matchAll(/^(\s*)([a-z-]+):[^;\n]*\d+dvh[^;\n]*;/gm)) {
