@@ -11,6 +11,8 @@ interface ImportMetaEnv {
   readonly VITE_FIREBASE_MESSAGING_SENDER_ID: string
   readonly VITE_FIREBASE_APP_ID: string
   readonly VITE_MESA_QR_ORIGIN?: string
+  readonly VITE_MESA_AUTH_PORT?: string
+  readonly VITE_MESA_FIRESTORE_PORT?: string
 }
 
 interface ImportMeta {

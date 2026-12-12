@@ -193,12 +193,15 @@ function namesOf(tab: Tab, sessions: TableSession[], orders: TableOrder[]): stri
   return tabNames(tab, sessions, orders).join(', ')
 }
 
-/** One fixed color per table, so neighbors are easy to tell apart at a glance. */
-const TILE_COLORS = ['#e3b15a', '#4fb3f0', '#3ecf6e', '#e86a92', '#a98bf5', '#f08a4b', '#35c9c0', '#d4d44f']
-
+/**
+ * One fixed color per table. The hue steps by the golden angle, so any two neighbors differ and
+ * no table number (9, 17, 30...) ever repeats the color of another one.
+ */
 function tileColor(tab: Tab | undefined, position: number): string {
-  const number = tab?.state === 'mesa' ? tab.table : 8 + position
-  return TILE_COLORS[(Math.max(number, 1) - 1) % TILE_COLORS.length]
+  const number = Math.max(tab?.state === 'mesa' ? tab.table : 100 + position, 1)
+  const hue = Math.round((number * 137.508) % 360)
+  const lightness = 58 + (number % 3) * 4
+  return `hsl(${hue} 72% ${lightness}%)`
 }
 
 const isLive = (order: TableOrder) => order.status === 'enviado' || order.status === 'preparo' || order.status === 'pronto'
