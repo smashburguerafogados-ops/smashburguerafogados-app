@@ -1391,7 +1391,7 @@ function Panel({ user, desk }: PanelProps) {
         </>
       )}
       {detail && detail.group.tab && (
-        <Overlay label={`${placeOf(detail.group.tab, positionOf(detail.group.tab))}, detalhes`} onClose={() => setOpenTabId(null)} variant="drawer">
+        <Overlay label={`${placeOf(detail.group.tab, positionOf(detail.group.tab))}, detalhes`} onClose={() => setOpenTabId(null)} variant="drawer" panelClass="mesa-detail">
           <h2>{placeOf(detail.group.tab, positionOf(detail.group.tab))}</h2>
           {(() => {
             const tab = detail.group.tab
