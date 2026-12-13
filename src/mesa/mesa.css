@@ -921,7 +921,7 @@
 /* Pedidos: one tile per table, just the number. It blinks while something new waits for the admin. */
 .mesa-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(136px, 1fr));
   gap: 6px;
   margin: 0;
   padding: 0;
@@ -961,7 +961,9 @@
   font-size: 0.8rem;
   font-weight: 700;
   line-height: 1.1;
-  overflow-wrap: break-word;
+  /* A surname too long for the tile is clipped, never cut in the middle; the full name is in the details. */
+  overflow-wrap: normal;
+  word-break: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
