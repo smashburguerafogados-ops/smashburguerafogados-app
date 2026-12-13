@@ -90,6 +90,12 @@ describe('names and words', () => {
     expect(mesaCss).not.toMatch(/overflow-wrap:\s*anywhere/)
     expect(mesaCss).not.toMatch(/word-break:\s*break-all/)
   })
+
+  it('clips a surname that does not fit a table tile instead of cutting it', () => {
+    const name = rule(mesaCss, '.mesa-tile__name')
+    expect(name).toMatch(/overflow-wrap:\s*normal/)
+    expect(name).toMatch(/overflow:\s*hidden/)
+  })
 })
 
 describe('older browsers', () => {

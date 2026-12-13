@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { defineConfig, type Plugin } from 'vite'
+import { defineConfig, normalizePath, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 
 /**
@@ -7,8 +7,9 @@ import react from '@vitejs/plugin-react'
  * Hosting site at the root, so base is '/'. The delivery build
  * (vite.config.ts, GitHub Pages) does not change.
  */
-const SHARED_FIREBASE = resolve('src/lib/firebase.ts')
-const MESA_FIREBASE = resolve('src/mesa/firebase.ts')
+/* Vite ids use forward slashes; on Windows resolve() does not, and the swap below silently never matched. */
+const SHARED_FIREBASE = normalizePath(resolve('src/lib/firebase.ts'))
+const MESA_FIREBASE = normalizePath(resolve('src/mesa/firebase.ts'))
 
 /** Shared readers (menu, shop, theme, photos) import src/lib/firebase.ts; here they get the table app instead. */
 function mesaFirebase(): Plugin {
