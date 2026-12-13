@@ -1116,3 +1116,25 @@
   font-weight: 700;
   font-variant-numeric: tabular-nums;
 }
+
+/* Table details fill the whole screen on every device, with a big X in the corner. */
+.drawer__panel--mesa-detail {
+  width: 100%;
+  max-width: none;
+  padding-top: calc(16px + env(safe-area-inset-top, 0px));
+  border-top: 6px solid var(--gold);
+  border-right: 0;
+  box-shadow: none;
+}
+
+.drawer__panel--mesa-detail h2 {
+  padding-right: 56px;
+  overflow-wrap: break-word;
+}
+
+.drawer__panel--mesa-detail .overlay__close.mark-btn {
+  top: calc(10px + env(safe-area-inset-top, 0px));
+  right: max(10px, env(safe-area-inset-right, 0px));
+  width: 44px;
+  height: 44px;
+}

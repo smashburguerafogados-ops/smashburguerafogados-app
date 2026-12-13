@@ -169,6 +169,14 @@ describe('admin Pedidos: blinking and editing', () => {
     expect(screen.getByRole('button', { name: 'Pronto' })).toBeVisible()
   })
 
+  it('opens the details as a full-screen panel with a close button', async () => {
+    const user = await openOrders([tab('m1', 1)], [round('a1', 'm1', 'u1', 'Matheus', 'enviado', 14800, 0)], 1)
+    const dialog = screen.getByRole('dialog', { name: 'Mesa 1, detalhes' })
+    expect(dialog).toHaveClass('drawer__panel--mesa-detail')
+    await user.click(within(dialog).getByRole('button', { name: /fechar/i }))
+    expect(screen.queryByRole('dialog', { name: 'Mesa 1, detalhes' })).not.toBeInTheDocument()
+  })
+
   it('opens the details of a seated table that has not ordered yet', async () => {
     const user = await openOrders([tab('m5', 5, { ordered: false })], [])
     await seat([5, 'm5'])
