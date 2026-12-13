@@ -401,7 +401,7 @@
 
 .mesa-admin__table {
   min-width: 0;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .mesa-admin__table .muted {
@@ -516,7 +516,7 @@
 .mesa-admin__approve-name {
   font-size: clamp(1.2rem, 4.5vw, 1.5rem);
   font-weight: 700;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .mesa-admin__calls {
@@ -540,7 +540,7 @@
 
 .mesa-admin__calls span {
   flex: 1 1 220px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .mesa-admin__calls .btn {
@@ -664,7 +664,7 @@
 
 .mesa-admin__waiting span {
   flex: 1 1 220px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .mesa-admin__waiting .btn {
@@ -687,7 +687,7 @@
   justify-content: space-between;
   gap: 12px;
   margin: 0 0 4px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .mesa-admin__stale {
@@ -750,7 +750,7 @@
 
 .mesa-admin__past span {
   flex: 1 1 240px;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .mesa-admin__past .btn {
@@ -840,7 +840,7 @@
 .mesa-table .mesa-admin__approve { padding: 12px 14px 8px; }
 .mesa-table__head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding: 12px 14px 8px; }
 .mesa-table__head strong { font-family: var(--font-display); font-size: 1.3rem; color: var(--gold); }
-.mesa-table__names { color: var(--muted); overflow-wrap: anywhere; }
+.mesa-table__names { color: var(--muted); overflow-wrap: break-word; }
 .mesa-table__badge { margin-left: auto; padding: 2px 8px; background: var(--closed); color: #fff; font-size: 0.8rem; font-weight: 800; }
 
 .mesa-table__total {
@@ -870,8 +870,9 @@
 .mesa-guest[data-stage='enviado'] { --stage: #e3b15a; }
 .mesa-guest[data-stage='preparo'] { --stage: #4ba3ff; }
 .mesa-guest[data-stage='pronto'] { --stage: #3ecf6e; }
-.mesa-guest__head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.mesa-guest__head strong { font-size: 1.1rem; overflow-wrap: anywhere; }
+.mesa-guest__head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 12px; }
+.mesa-guest__head > span:first-child { flex: 1 1 auto; min-width: min-content; }
+.mesa-guest__head strong { font-size: 1.1rem; overflow-wrap: break-word; }
 .mesa-guest__phones { display: block; color: var(--muted); font-weight: 600; }
 .mesa-guest__total { font-weight: 800; text-align: right; }
 .mesa-guest__total small { display: block; color: var(--muted); font-weight: 600; }
@@ -960,7 +961,7 @@
   font-size: 0.8rem;
   font-weight: 700;
   line-height: 1.1;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
 }
