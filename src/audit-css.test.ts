@@ -3,6 +3,7 @@ import indexHtml from '../index.html?raw'
 import manifestJson from '../public/manifest.webmanifest?raw'
 import indexCss from './index.css?raw'
 import menuCss from './menu.css?raw'
+import mesaCss from './mesa/mesa.css?raw'
 import printCss from './print.css?raw'
 
 const files: Record<string, string> = { 'index.css': indexCss, 'menu.css': menuCss, 'print.css': printCss }
@@ -81,6 +82,13 @@ describe('menu grid', () => {
   it('widens the container to 960px only from 900px', () => {
     expect(rule(menu, '.menu__content')).toMatch(/width:\s*min\(680px,\s*100%\)/)
     expect(menu).toMatch(/@media \(min-width: 900px\) \{\s*\.menu__content \{\s*width:\s*min\(960px,\s*100%\);/)
+  })
+})
+
+describe('names and words', () => {
+  it('never breaks a word in the middle just because the box is narrow', () => {
+    expect(mesaCss).not.toMatch(/overflow-wrap:\s*anywhere/)
+    expect(mesaCss).not.toMatch(/word-break:\s*break-all/)
   })
 })
 
