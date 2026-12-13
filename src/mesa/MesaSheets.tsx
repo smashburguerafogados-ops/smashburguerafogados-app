@@ -252,8 +252,8 @@ export function TableStatusSheet({ view, orders, awaiting, myUid, busy, error, o
           <p className="mesa-tabtotal">
             <span>Total da mesa</span>
             <span>
-              <strong data-testid="mesa-tab-total">{formatPrice(total)}</strong>
-              {waiting > 0 && <small>+ {formatPrice(waiting)} aguardando aceite</small>}
+              <strong data-testid="mesa-tab-total">{formatPrice(total > 0 || waiting === 0 ? total : waiting)}</strong>
+              {waiting > 0 && <small>{total > 0 ? '+ ' : ''}{formatPrice(waiting)} aguardando aceite</small>}
             </span>
           </p>
           <ul className="mesa-people">

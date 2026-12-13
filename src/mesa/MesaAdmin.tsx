@@ -1037,8 +1037,8 @@ function Panel({ user, desk }: PanelProps) {
         <p className="mesa-table__total">
           <span>Total da mesa</span>
           <span>
-            <strong data-testid="table-total">{formatPrice(group.totalCents)}</strong>
-            {group.waitingCents > 0 && <small>+ {formatPrice(group.waitingCents)} aguardando aceite</small>}
+            <strong data-testid="table-total">{formatPrice(group.totalCents > 0 || group.waitingCents === 0 ? group.totalCents : group.waitingCents)}</strong>
+            {group.waitingCents > 0 && <small>{group.totalCents > 0 ? '+ ' : ''}{formatPrice(group.waitingCents)} aguardando aceite</small>}
           </span>
         </p>
         {group.people.map((person) => (
@@ -1426,7 +1426,9 @@ function Panel({ user, desk }: PanelProps) {
                   </div>
                   <div>
                     <dt>Total</dt>
-                    <dd>{formatPrice(tabTotal(ordersOf(tab.id)))}</dd>
+                    <dd>
+                      {formatPrice(tabTotal(ordersOf(tab.id)) + pendingOrders(ordersOf(tab.id)).reduce((sum, order) => sum + order.totalCents, 0))}
+                    </dd>
                   </div>
                 </dl>
                 {isIdle(tab, ordersOf(tab.id), now) && (
