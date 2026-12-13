@@ -190,6 +190,14 @@ describe('admin Pedidos: blinking and editing', () => {
     expect(screen.getByRole('button', { name: 'Aprovar' })).toBeVisible()
   })
 
+  it('shows the waiting amount as the table total when nothing is accepted yet, not R$ 0,00', async () => {
+    await openOrders([tab('m1', 1)], [round('a1', 'm1', 'u1', 'Matheus', 'enviado', 14800, 0)], 1)
+    const total = screen.getByTestId('table-total')
+    expect(total).toHaveTextContent('R$ 148,00')
+    expect(total.parentElement).toHaveTextContent('R$ 148,00 aguardando aceite')
+    expect(total.parentElement).not.toHaveTextContent('R$ 0,00')
+  })
+
   it('lets the admin change an order before it is accepted and saves the new total', async () => {
     const user = await openOrders([tab('m1', 1)], [round('a1', 'm1', 'u1', 'Ana', 'enviado', 3000, 0)], 1)
     await user.click(screen.getByRole('button', { name: 'Editar' }))
