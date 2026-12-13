@@ -672,6 +672,8 @@ export type DeskProps = {
   slot: HTMLElement | null
   active: boolean
   onAttention: (count: number) => void
+  /** Brings the table view to the front, when the alarm is tapped from the delivery view. */
+  onOpen?: () => void
 }
 
 type PanelProps = { user?: User; desk?: DeskProps }
@@ -800,6 +802,13 @@ function Panel({ user, desk }: PanelProps) {
     .filter(Boolean)
     .join(' · ')
   const alarm = useAlarm(alarmText)
+  /** The alarm opens the first thing it counts: a new attendance first, then new orders, bills and late tables. */
+  function openAlarm() {
+    const target = [...approvals.keys()][0] ?? newOrders.map((order) => order.tabId)[0] ?? bills[0]?.id ?? lateTabs[0]?.id
+    desk?.onOpen?.()
+    setSection('pedidos')
+    if (target) setOpenTabId(target)
+  }
   const attention = approvals.size + regularOrders + bills.length + calls.length + lateTabs.length
   const reportAttention = desk?.onAttention
   useEffect(() => {
@@ -825,7 +834,19 @@ function Panel({ user, desk }: PanelProps) {
       place: tab.state === 'mesa' ? tab.table : 1000 + positionOf(tab),
     }))
   const tileList = [...kitchenTables, ...billOnly]
-  const detail = openTabId ? tileList.find((entry) => entry.group.tabId === openTabId) : undefined
+  /* The Mesas tab opens any occupied table, even one that has not ordered yet. */
+  const openedTab = openTabId ? openTabs.find((tab) => tab.id === openTabId) : undefined
+  const detail = openTabId
+    ? (tileList.find((entry) => entry.group.tabId === openTabId) ??
+      (openedTab
+        ? {
+            group: { tabId: openedTab.id, tab: openedTab, orders: [], people: [], totalCents: tabTotal(ordersOf(openedTab.id)), waitingCents: 0 } as TableGroup,
+            approval: false,
+            fresh: false,
+            place: openedTab.state === 'mesa' ? openedTab.table : 1000 + positionOf(openedTab),
+          }
+        : undefined))
+    : undefined
   const openSig = detail?.group.tab ? sigOf(detail.group.tab) : ''
   useEffect(() => {
     if (!openTabId) return
@@ -1074,9 +1095,9 @@ function Panel({ user, desk }: PanelProps) {
         </p>
       )}
       {alarmText && (
-        <p className="mesa-admin__alarm no-print" role="alert">
+        <button type="button" className="mesa-admin__alarm no-print" aria-live="assertive" onClick={openAlarm}>
           {alarmText}
-        </p>
+        </button>
       )}
       {calls.length > 0 && (
         <ul className="mesa-admin__calls no-print" aria-label="Chamados">
@@ -1216,54 +1237,35 @@ function Panel({ user, desk }: PanelProps) {
                   </button>
                 </div>
               )}
-              <ul className="mesa-admin__grid">
+              <ul className="mesa-tiles">
                 {tableNumbers.map((number) => {
                   const slot = slotMap.get(number)
                   const tab = slot?.tabId ? tabMap.get(slot.tabId) : undefined
                   const free = tableFree(slot, tabMap)
                   const closedNow = number > openTables
-                  const tabOrders = tab ? ordersOf(tab.id) : []
-                  const idle = !free && tab !== undefined && isIdle(tab, tabOrders, now)
+                  if (free || !tab) {
+                    return (
+                      <li key={number} data-testid={`table-${number}`}>
+                        <div className="mesa-tile is-free" aria-label={`Mesa ${number}, ${closedNow ? 'fechada' : 'livre'}`}>
+                          <strong>{number}</strong>
+                          <span className="mesa-tile__name">{closedNow ? 'Fechada' : 'Livre'}</span>
+                        </div>
+                      </li>
+                    )
+                  }
+                  const guest = namesOf(tab, sessions, ordersOf(tab.id))
                   return (
-                    <li
-                      key={number}
-                      className={free ? 'mesa-admin__table is-free' : idle ? 'mesa-admin__table is-idle' : 'mesa-admin__table'}
-                      data-testid={`table-${number}`}
-                    >
-                      <strong>Mesa {number}</strong>
-                      {free || !tab ? (
-                        <span className="muted">{closedNow ? 'Fechada' : 'Livre'}</span>
-                      ) : (
-                        <>
-                          <span>{namesOf(tab, sessions, ordersOf(tab.id)) || 'Ocupada'}</span>
-                          {codes.get(tab.id) && (
-                            <span className="mesa-admin__code" data-testid="table-code">
-                              Código <strong>{codes.get(tab.id)}</strong>
-                            </span>
-                          )}
-                          <span className="muted">
-                            Desde {formatDayClock(tab.seatedAtMs)} · {tabOrders.length} {tabOrders.length === 1 ? 'pedido' : 'pedidos'} ·{' '}
-                            {formatPrice(tabTotal(tabOrders))}
-                          </span>
-                          {idle && (
-                            <span className="mesa-admin__badge mesa-admin__badge--idle">
-                              Parada há {Math.floor((now - lastActivityMs(tab, tabOrders)) / 3_600_000)} h
-                            </span>
-                          )}
-                          {tab.billRequested && <span className="mesa-admin__badge">Conta pedida</span>}
-                          <button type="button" className="btn btn--ghost" onClick={() => setClosing(tab)}>
-                            Encerrar atendimento
-                          </button>
-                          <div className="mesa-admin__table-actions">
-                            <button type="button" className="text-btn" onClick={() => setMoving(tab)}>
-                              Mudar de mesa
-                            </button>
-                            <button type="button" className="text-btn" onClick={() => setNaming(tab)}>
-                              Editar nomes
-                            </button>
-                          </div>
-                        </>
-                      )}
+                    <li key={number} data-testid={`table-${number}`}>
+                      <button
+                        type="button"
+                        className="mesa-tile"
+                        style={{ '--tile': tileColor(tab, positionOf(tab)) } as CSSProperties}
+                        aria-label={`Mesa ${number}${guest ? `, ${guest}` : ''}, ver detalhes`}
+                        onClick={() => setOpenTabId(tab.id)}
+                      >
+                        <strong>{number}</strong>
+                        <span className="mesa-tile__name">{guest || 'Sem nome'}</span>
+                      </button>
                     </li>
                   )
                 })}
@@ -1405,6 +1407,31 @@ function Panel({ user, desk }: PanelProps) {
                 {tab.billRequested && !tab.billAck && (
                   <p className="mesa-admin__delay is-warn" role="status">
                     Conta pedida{tab.billRequestedAtMs ? ` às ${formatClock(tab.billRequestedAtMs)}` : ''}.
+                  </p>
+                )}
+                <dl className="mesa-detail__info" data-testid="table-info">
+                  {codes.get(tab.id) && (
+                    <div>
+                      <dt>Código da mesa</dt>
+                      <dd data-testid="table-code">{codes.get(tab.id)}</dd>
+                    </div>
+                  )}
+                  <div>
+                    <dt>Aberta desde</dt>
+                    <dd>{formatDayClock(tab.seatedAtMs)}</dd>
+                  </div>
+                  <div>
+                    <dt>Pedidos</dt>
+                    <dd>{ordersOf(tab.id).length}</dd>
+                  </div>
+                  <div>
+                    <dt>Total</dt>
+                    <dd>{formatPrice(tabTotal(ordersOf(tab.id)))}</dd>
+                  </div>
+                </dl>
+                {isIdle(tab, ordersOf(tab.id), now) && (
+                  <p className="mesa-admin__delay is-warn" role="status">
+                    Parada há {Math.floor((now - lastActivityMs(tab, ordersOf(tab.id))) / 3_600_000)} h
                   </p>
                 )}
                 <ul className="mesa-admin__orders">{tableCard(detail)}</ul>

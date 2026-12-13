@@ -36,6 +36,13 @@ async function openOrders(tabs: Array<Record<string, unknown>>, orders: Array<Re
   return user
 }
 
+/** Tells the Mesas tab which tab holds each table. */
+async function seat(...held: Array<[number, string]>) {
+  await act(async () => {
+    emit('tables', held.map(([number, tabId]) => ({ id: String(number), number, tabId })) as never)
+  })
+}
+
 const tiles = () => screen.getAllByTestId(/^tile-/)
 
 const tableCards = () => screen.getAllByRole('listitem').filter((item) => item.classList.contains('mesa-table'))
@@ -144,6 +151,43 @@ describe('admin Pedidos: blinking and editing', () => {
     const colorOf = (id: string) => (screen.getByTestId(id) as HTMLElement).style.getPropertyValue('--tile')
     expect(colorOf('tile-m1')).not.toBe('')
     expect(colorOf('tile-m1')).not.toBe(colorOf('tile-m2'))
+  })
+
+  it('Mesas tab shows only the number and the name on each table, and opens the details on click', async () => {
+    const user = await openOrders([tab('m1', 1), tab('m2', 2), tab('m3', 3)], [round('a1', 'm1', 'u1', 'Ana Paula Ferreira', 'preparo', 3000, 0)])
+    await seat([1, 'm1'], [3, 'm3'])
+    await user.click(await screen.findByRole('button', { name: /^Mesas/ }))
+    const mesa1 = screen.getByTestId('table-1')
+    expect(mesa1).toHaveTextContent(/^1Ana Paula Ferreira$/)
+    expect(within(mesa1).getAllByRole('button')).toHaveLength(1)
+    expect(screen.queryByText(/Encerrar atendimento/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Desde/)).not.toBeInTheDocument()
+    expect(screen.getByTestId('table-2')).toHaveTextContent(/Livre|Fechada/)
+    await user.click(within(mesa1).getByRole('button'))
+    expect(screen.getByTestId('table-info')).toHaveTextContent('Aberta desde')
+    expect(screen.getByTestId('table-info')).toHaveTextContent('R$ 30,00')
+    expect(screen.getByRole('button', { name: 'Pronto' })).toBeVisible()
+  })
+
+  it('opens the details of a seated table that has not ordered yet', async () => {
+    const user = await openOrders([tab('m5', 5, { ordered: false })], [])
+    await seat([5, 'm5'])
+    await user.click(await screen.findByRole('button', { name: /^Mesas/ }))
+    await user.click(within(screen.getByTestId('table-5')).getByRole('button'))
+    expect(screen.getByTestId('table-info')).toHaveTextContent('Pedidos')
+    expect(screen.getByRole('button', { name: 'Editar nomes' })).toBeVisible()
+  })
+
+  it('the red alarm opens the card of the new atendimento, even from another section', async () => {
+    const user = await openOrders(
+      [tab('m1', 1), tab('m2', 2, { approved: false })],
+      [round('a1', 'm1', 'u1', 'Ana', 'pronto', 2800, 0), round('b1', 'm2', 'u2', 'Caio', 'enviado', 3000, 10)],
+    )
+    await user.click(await screen.findByRole('button', { name: /^Mesas/ }))
+    expect(screen.queryByTestId('approval')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: /1 atendimento novo para aprovar/ }))
+    expect(within(screen.getByTestId('approval')).getByText('Mesa 2')).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Aprovar' })).toBeVisible()
   })
 
   it('lets the admin change an order before it is accepted and saves the new total', async () => {
