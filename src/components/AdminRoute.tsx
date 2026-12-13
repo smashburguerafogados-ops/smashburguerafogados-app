@@ -90,7 +90,7 @@ function AdminDesk() {
       </div>
       <MesaBoundary active={view === 'mesas'}>
         <Suspense fallback={view === 'mesas' ? <p className="muted" role="status">Abrindo as mesas.</p> : null}>
-          <MesaDesk slot={slot} active={view === 'mesas'} onAttention={setAttention} />
+          <MesaDesk slot={slot} active={view === 'mesas'} onAttention={setAttention} onOpen={() => setView('mesas')} />
         </Suspense>
       </MesaBoundary>
     </>

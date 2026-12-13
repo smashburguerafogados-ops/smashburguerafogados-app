@@ -280,11 +280,17 @@
 }
 
 .mesa-admin__alarm {
+  display: block;
+  width: 100%;
   margin: 0 0 10px;
   padding: 12px 14px;
+  border: 0;
   background: var(--closed);
   color: #fff;
+  font: inherit;
   font-weight: 700;
+  text-align: left;
+  cursor: pointer;
   animation: mesa-alarm 1s steps(2, start) infinite;
 }
 
@@ -914,8 +920,8 @@
 /* Pedidos: one tile per table, just the number. It blinks while something new waits for the admin. */
 .mesa-tiles {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -927,12 +933,12 @@
   display: grid;
   grid-template-columns: auto 1fr;
   align-items: center;
-  gap: 2px 10px;
+  gap: 0 7px;
   width: 100%;
-  min-height: 78px;
-  padding: 10px 12px 10px 14px;
+  min-height: 44px;
+  padding: 5px 8px 5px 9px;
   border: 2px solid var(--tile);
-  border-left-width: 10px;
+  border-left-width: 6px;
   background: color-mix(in srgb, var(--tile) 16%, var(--surface, #141416));
   color: var(--text);
   font: inherit;
@@ -941,19 +947,36 @@
 }
 
 .mesa-tile strong {
-  min-width: 34px;
+  min-width: 16px;
   color: var(--tile);
   font-family: var(--font-display);
-  font-size: 2rem;
+  font-size: 1.25rem;
   line-height: 1;
 }
 
 .mesa-tile__name {
+  display: -webkit-box;
   overflow: hidden;
-  font-size: 0.92rem;
+  font-size: 0.8rem;
   font-weight: 700;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.1;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* Free or closed table on the Mesas tab: dim and dashed, nothing to open. */
+.mesa-tile.is-free {
+  --tile: var(--line);
+  border-style: dashed;
+  border-left-width: 2px;
+  background: transparent;
+  cursor: default;
+  opacity: 0.55;
+}
+
+.mesa-tile.is-free strong {
+  color: var(--muted);
 }
 
 .mesa-tile small {
@@ -988,8 +1011,8 @@
 @media (prefers-reduced-motion: reduce) {
   .mesa-tile.is-blinking {
     animation: none;
-    border-width: 5px;
-    border-left-width: 12px;
+    border-width: 4px;
+    border-left-width: 8px;
   }
 }
 
@@ -1072,4 +1095,23 @@
 
 .mesa-detail__actions .btn:last-child:nth-child(odd) {
   grid-column: 1 / -1;
+}
+
+/* Details drawer: what the old Mesas card used to carry. */
+.mesa-detail__info {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 14px;
+  margin: 0 0 12px;
+}
+
+.mesa-detail__info dt {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.mesa-detail__info dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
 }
