@@ -811,3 +811,200 @@ describe('what the panel writes (S9, S10, S28)', () => {
     await assertSucceeds(setDoc(doc(collection(host, 'tableOrders')), order('a1', 'tab1')))
   })
 })
+
+describe('employees at the salon', () => {
+  const STAFF_TOKEN = 'staff-qr-token-0123456789abcdef'
+
+  beforeEach(async () => {
+    await seed(async (db) => {
+      await setDoc(doc(db, 'tableConfig', 'staffAccess'), { token: STAFF_TOKEN })
+    })
+  })
+
+  const staffOrder = (uid: string, tabId: string, extra: Record<string, unknown> = {}) => order(uid, tabId, { staffName: 'Carlos', ...extra })
+
+  async function staffIn(uid = 's1', name = 'Carlos') {
+    const db = anon(uid)
+    await assertSucceeds(setDoc(doc(db, 'staffSessions', uid), { name, token: STAFF_TOKEN, startedAt: serverTimestamp() }))
+    return db
+  }
+
+  /** The employee seats a client: atendimento, join code and table in one write, as the app does. */
+  function staffSeat(db: Firestore, uid: string, name: string, tabId: string, number: number, client = 'Marcos', extra: Record<string, unknown> = {}) {
+    const batch = writeBatch(db)
+    batch.set(doc(db, 'tabs', tabId), { ...newTab(uid, 'mesa', number), attendant: name, clientName: client, ...extra })
+    batch.set(doc(db, 'tabCodes', tabId), { code: '4821', hostUid: uid })
+    batch.set(doc(db, 'tables', String(number)), { number, tabId, seatedAt: serverTimestamp() })
+    return batch.commit()
+  }
+
+  async function seatedByStaff(uid = 's1', name = 'Carlos', tabId = 'st1', number = 1) {
+    const db = await staffIn(uid, name)
+    await assertSucceeds(staffSeat(db, uid, name, tabId, number))
+    return db
+  }
+
+  function staffClose(db: Firestore, total: number, paidWith: string, tabId = 'st1', number = 1) {
+    const batch = writeBatch(db)
+    batch.update(doc(db, 'tabs', tabId), { state: 'fechado', totalCents: total, closedAt: serverTimestamp(), paidWith, names: ['Marcos'], billAck: true })
+    batch.set(doc(db, 'tables', String(number)), { number, tabId: '', seatedAt: serverTimestamp() })
+    if (total > 0 && ['pix', 'cartao', 'dinheiro'].includes(paidWith)) {
+      batch.set(doc(db, 'faturamento', `mesa_${tabId}`), { orderId: `mesa_${tabId}`, tabId, origem: 'mesa', totalCents: total, finalizedAtMs: Date.now() })
+    }
+    return batch.commit()
+  }
+
+  it('lets only the admin read or change the staff QR token', async () => {
+    await assertSucceeds(getDoc(doc(admin(), 'tableConfig', 'staffAccess')))
+    await assertFails(getDoc(doc(anon('s1'), 'tableConfig', 'staffAccess')))
+    await assertFails(setDoc(doc(anon('s1'), 'tableConfig', 'staffAccess'), { token: 'x'.repeat(24) }))
+    await assertFails(setDoc(doc(admin(), 'tableConfig', 'staffAccess'), { token: 'curto' }))
+    await assertSucceeds(setDoc(doc(admin(), 'tableConfig', 'staffAccess'), { token: 'y'.repeat(24) }))
+  })
+
+  it('starts a session only with the current token, its own uid and the server time', async () => {
+    const db = anon('s1')
+    const ref = doc(db, 'staffSessions', 's1')
+    await assertFails(setDoc(ref, { name: 'Carlos', token: 'errado'.repeat(5), startedAt: serverTimestamp() }))
+    await assertFails(setDoc(ref, { name: 'Carlos', token: STAFF_TOKEN, startedAt: Timestamp.now() }))
+    await assertFails(setDoc(ref, { name: '', token: STAFF_TOKEN, startedAt: serverTimestamp() }))
+    await assertFails(setDoc(doc(db, 'staffSessions', 's2'), { name: 'Carlos', token: STAFF_TOKEN, startedAt: serverTimestamp() }))
+    await assertSucceeds(setDoc(ref, { name: 'Carlos', token: STAFF_TOKEN, startedAt: serverTimestamp() }))
+    await assertSucceeds(setDoc(ref, { name: 'Carlos Dias', token: STAFF_TOKEN, startedAt: serverTimestamp() }))
+    await assertFails(getDoc(doc(anon('s2'), 'staffSessions', 's1')))
+    await assertSucceeds(getDocs(collection(admin(), 'staffSessions')))
+    await assertFails(getDocs(collection(anon('s2'), 'staffSessions')))
+  })
+
+  it('seats a client at a free open table, and nobody else can', async () => {
+    const db = await staffIn()
+    await assertSucceeds(staffSeat(db, 's1', 'Carlos', 'st1', 1))
+    const tab = (await getDoc(doc(db, 'tabs', 'st1'))).data()!
+    expect(tab.attendant).toBe('Carlos')
+    expect(tab.clientName).toBe('Marcos')
+    await assertFails(staffSeat(db, 's1', 'Carlos', 'st2', 1))
+    await assertFails(staffSeat(db, 's1', 'Carlos', 'st3', 3))
+    await assertFails(staffSeat(db, 's1', 'Outro', 'st4', 2))
+    await assertFails(staffSeat(db, 's1', 'Carlos', 'st5', 2, ''))
+    await assertFails(staffSeat(anon('x1'), 'x1', 'Carlos', 'st6', 2))
+  })
+
+  it('shuts an employee out as soon as the admin ends the session or changes the QR', async () => {
+    const db = await seatedByStaff()
+    await assertSucceeds(getDocs(collection(db, 'tableOrders')))
+    await assertSucceeds(deleteDoc(doc(admin(), 'staffSessions', 's1')))
+    await assertFails(getDocs(collection(db, 'tableOrders')))
+    await assertFails(staffSeat(db, 's1', 'Carlos', 'st2', 2))
+    const again = await staffIn()
+    await assertSucceeds(getDocs(collection(again, 'tableOrders')))
+    await assertSucceeds(setDoc(doc(admin(), 'tableConfig', 'staffAccess'), { token: 'novo-token-0123456789abcdef' }))
+    await assertFails(getDocs(collection(again, 'tableOrders')))
+    await assertFails(setDoc(doc(again, 'staffSessions', 's1'), { name: 'Carlos', token: STAFF_TOKEN, startedAt: serverTimestamp() }))
+  })
+
+  it('places, edits and cancels orders for the client, but never accepts them', async () => {
+    const db = await seatedByStaff()
+    const ref = doc(collection(db, 'tableOrders'))
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), staffOrder('s1', 'st1', { status: 'preparo' })))
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), order('s9', 'st1')))
+    await assertSucceeds(setDoc(ref, staffOrder('s1', 'st1', { customerName: 'Marcos' })))
+    await assertSucceeds(updateDoc(doc(db, 'tabs', 'st1'), { ordered: true }))
+    await assertSucceeds(updateDoc(ref, { items: [{ productId: 'p1', name: 'Smash', priceCents: 2500, qty: 2, note: '' }], totalCents: 5000, staffEdited: true, updatedAt: serverTimestamp() }))
+    await assertFails(updateDoc(ref, { status: 'preparo', updatedAt: serverTimestamp() }))
+    await assertFails(updateDoc(ref, { status: 'pronto', updatedAt: serverTimestamp() }))
+    await assertFails(updateDoc(ref, { items: [], totalCents: 0, staffEdited: true, updatedAt: serverTimestamp() }))
+    await assertSucceeds(updateDoc(ref, { status: 'cancelado', reason: 'Cancelado pelo atendente.', updatedAt: serverTimestamp() }))
+    await assertFails(updateDoc(ref, { status: 'enviado', updatedAt: serverTimestamp() }))
+  })
+
+  it('checks the order total and prices once the admin saved the list', async () => {
+    await setDoc(doc(admin(), 'tableConfig', 'prices'), PRICES)
+    const db = await seatedByStaff()
+    const items = [line('p1', 2500, 2), line('p2', 700, 1)]
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), staffOrder('s1', 'st1', { items, totalCents: 100 })))
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), staffOrder('s1', 'st1', { items: [line('p1', 2400)], totalCents: 2400 })))
+    await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), staffOrder('s1', 'st1', { items, totalCents: 5700 })))
+  })
+
+  it('fits the worst case: twelve priced lines, ordered and edited by an employee', async () => {
+    await setDoc(doc(admin(), 'tableConfig', 'prices'), PRICES)
+    const db = await seatedByStaff()
+    const full = Array.from({ length: 12 }, () => line('p1', 3900, 3, { extraIds: ['bacon', 'cheddar', 'bacon'] }))
+    const ref = doc(collection(db, 'tableOrders'))
+    await assertSucceeds(setDoc(ref, staffOrder('s1', 'st1', { items: full, totalCents: 12 * 3900 * 3 })))
+    await assertSucceeds(updateDoc(ref, { items: full.slice(0, 11), totalCents: 11 * 3900 * 3, staffEdited: true, updatedAt: serverTimestamp() }))
+    await assertFails(updateDoc(ref, { items: full.slice(0, 11), totalCents: 1, staffEdited: true, updatedAt: serverTimestamp() }))
+  })
+
+  it('does not order for a closed atendimento', async () => {
+    const db = await seatedByStaff()
+    await assertSucceeds(staffClose(db, 0, ''))
+    await assertFails(setDoc(doc(collection(db, 'tableOrders')), staffOrder('s1', 'st1')))
+  })
+
+  it('reads the salon: tabs, orders, table codes and the other tables', async () => {
+    const db = await seatedByStaff()
+    await seatedHost('a1', 'tab9', 2)
+    await assertSucceeds(getDocs(query(collection(db, 'tabs'), where('state', 'in', ['fila', 'mesa']))))
+    await assertSucceeds(getDocs(collection(db, 'tabCodes')))
+    await assertSucceeds(getDocs(query(collection(db, 'tableOrders'), where('createdAtMs', '>=', 0))))
+    await assertFails(getDocs(collection(db, 'tableCalls')))
+    await assertFails(getDocs(collection(db, 'tableConfig')))
+    await assertFails(getDocs(collection(db, 'faturamento')))
+  })
+
+  it('asks for the bill and closes with a payment that goes to faturamento', async () => {
+    const db = await seatedByStaff()
+    await assertSucceeds(updateDoc(doc(db, 'tabs', 'st1'), { billRequested: true, billRequestedAt: serverTimestamp(), billAck: false }))
+    await assertFails(staffClose(db, 5000, 'cortesia'))
+    await assertFails(staffClose(db, 5000, 'nao_pago'))
+    await assertSucceeds(staffClose(db, 5000, 'pix'))
+    expect((await getDoc(doc(admin(), 'tabs', 'st1'))).data()!.state).toBe('fechado')
+    expect((await getDoc(doc(admin(), 'tables', '1'))).data()!.tabId).toBe('')
+    expect((await getDoc(doc(admin(), 'faturamento', 'mesa_st1'))).data()!.totalCents).toBe(5000)
+    await assertSucceeds(staffSeat(db, 's1', 'Carlos', 'st2', 1))
+  })
+
+  it('cannot record a total that differs from the tab, reopen, delete or touch the admin fields', async () => {
+    const db = await seatedByStaff()
+    const lie = writeBatch(db)
+    lie.update(doc(db, 'tabs', 'st1'), { state: 'fechado', totalCents: 5000, closedAt: serverTimestamp(), paidWith: 'pix', names: [], billAck: true })
+    lie.set(doc(db, 'tables', '1'), { number: 1, tabId: '', seatedAt: serverTimestamp() })
+    lie.set(doc(db, 'faturamento', 'mesa_st1'), { orderId: 'mesa_st1', tabId: 'st1', origem: 'mesa', totalCents: 9000, finalizedAtMs: Date.now() })
+    await assertFails(lie.commit())
+    await assertFails(updateDoc(doc(db, 'tabs', 'st1'), { approved: true }))
+    await assertFails(updateDoc(doc(db, 'tabs', 'st1'), { removed: ['x'] }))
+    await assertFails(updateDoc(doc(db, 'tabs', 'st1'), { nameOverrides: { a: 'b' } }))
+    await assertSucceeds(staffClose(db, 5000, 'dinheiro'))
+    await assertFails(updateDoc(doc(db, 'tabs', 'st1'), { state: 'mesa', closedAt: null, paidWith: '', totalCents: 0 }))
+    await assertFails(deleteDoc(doc(db, 'faturamento', 'mesa_st1')))
+    await assertFails(deleteDoc(doc(db, 'tabs', 'st1')))
+  })
+
+  it('works the tables the admin or a customer seated too', async () => {
+    await seatedHost('a1', 'tab1', 1)
+    const db = await staffIn()
+    await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), staffOrder('s1', 'tab1', { customerName: 'Ana' })))
+    await assertSucceeds(updateDoc(doc(db, 'tabs', 'tab1'), { billRequested: true, billRequestedAt: serverTimestamp(), billAck: false }))
+    await assertSucceeds(staffClose(db, 0, '', 'tab1', 1))
+  })
+
+  it('lets the client who scans a table seated by an employee join it with the code', async () => {
+    await seatedByStaff()
+    const db = await scan('c1')
+    const tries = doc(db, 'joinTries', 'c1')
+    await assertSucceeds(setDoc(tries, { code: '0000', tries: 1, firstAt: serverTimestamp() }))
+    await assertFails(updateDoc(doc(db, 'tableSessions', 'c1'), { tabId: 'st1', joinCode: '0000' }))
+    const first = (await getDoc(tries)).data()!.firstAt
+    await assertSucceeds(setDoc(tries, { code: '4821', tries: 2, firstAt: first }))
+    await assertSucceeds(updateDoc(doc(db, 'tableSessions', 'c1'), { tabId: 'st1', joinCode: '4821' }))
+    await assertSucceeds(getDocs(query(collection(db, 'tableOrders'), where('tabId', '==', 'st1'))))
+  })
+
+  it('keeps a plain customer out of the staff paths', async () => {
+    const db = await scan('c1')
+    await assertFails(staffSeat(db, 'c1', 'Carlos', 'st1', 1))
+    await assertFails(getDocs(collection(db, 'tabCodes')))
+    await assertFails(getDocs(query(collection(db, 'tableOrders'), where('createdAtMs', '>=', 0))))
+  })
+})

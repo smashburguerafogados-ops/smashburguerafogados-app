@@ -23,7 +23,10 @@ import {
   removeFromQueue,
   removeMember,
   reopenTab,
+  endAllStaffSessions,
+  endStaffSession,
   saveAccessToken,
+  saveStaffAccess,
   saveNames,
   saveOpenTables,
   savePrices,
@@ -32,6 +35,9 @@ import {
   setOrdered,
   setTableOrderStatus,
   watchAccessToken,
+  watchStaffAccess,
+  watchStaffSessions,
+  type StaffSessionRow,
   watchCalls,
   watchOrdersSince,
   watchPrices,
@@ -52,7 +58,6 @@ import {
   canReopen,
   countsAsRevenue,
   delayOf,
-  editItems,
   expectedLineCents,
   formatClock,
   formatDayClock,
@@ -75,10 +80,10 @@ import {
   tabMembers,
   tabNames,
   tabTotal,
+  tableColor,
   tableFree,
   byId,
   type PersonItems,
-  type TableOrderItem,
   type TableGroup,
   type PriceList,
   type Tab,
@@ -86,7 +91,9 @@ import {
   type TableSession,
   type TableSlot,
 } from './logic'
+import { EditOrderDialog } from './EditOrderDialog'
 import { QrSheet } from './QrSheet'
+import { StaffAccessSheet } from './StaffAccessSheet'
 import { useNow } from './useNow'
 import './mesa.css'
 
@@ -198,10 +205,7 @@ function namesOf(tab: Tab, sessions: TableSession[], orders: TableOrder[]): stri
  * no table number (9, 17, 30...) ever repeats the color of another one.
  */
 function tileColor(tab: Tab | undefined, position: number): string {
-  const number = Math.max(tab?.state === 'mesa' ? tab.table : 100 + position, 1)
-  const hue = Math.round((number * 137.508) % 360)
-  const lightness = 58 + (number % 3) * 4
-  return `hsl(${hue} 72% ${lightness}%)`
+  return tableColor(tab?.state === 'mesa' ? tab.table : 100 + position)
 }
 
 const isLive = (order: TableOrder) => order.status === 'enviado' || order.status === 'preparo' || order.status === 'pronto'
@@ -526,107 +530,6 @@ function NamesDialog({ tab, sessions, orders, onClose, onDone, onRemove }: Names
   )
 }
 
-type EditOrderDialogProps = {
-  order: TableOrder
-  products: Product[]
-  onClose: () => void
-  onDone: (items: TableOrderItem[], totalCents: number) => Promise<void>
-}
-
-/** The admin fixes a round before it reaches the table: quantities, removing a line, adding something from the cardápio. */
-function EditOrderDialog({ order, products, onClose, onDone }: EditOrderDialogProps) {
-  const [items, setItems] = useState<TableOrderItem[]>(order.items)
-  const [pick, setPick] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
-  const total = editItems(items, []).totalCents
-  const changed = JSON.stringify(items) !== JSON.stringify(order.items)
-
-  function add() {
-    const product = products.find((entry) => entry.id === pick)
-    if (!product) return
-    const same = items.findIndex((item) => item.productId === product.id && !item.note && !(item.extraIds?.length))
-    setItems(
-      same >= 0
-        ? editItems(items, [{ kind: 'qty', index: same, qty: items[same].qty + 1 }]).items
-        : editItems(items, [{ kind: 'add', item: { productId: product.id, name: product.name, priceCents: Math.round(product.price * 100), qty: 1, note: '' } }]).items,
-    )
-    setPick('')
-  }
-
-  async function save() {
-    setBusy(true)
-    setError('')
-    try {
-      await onDone(items, total)
-      onClose()
-    } catch {
-      setError('Não foi possível salvar o pedido.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Overlay label="Editar pedido" onClose={onClose} variant="popup">
-      <h2>Editar pedido de {order.customerName}</h2>
-      <ul className="order-items mesa-edit__items">
-        {items.map((item, index) => (
-          <li key={`${item.productId}-${index}`}>
-            <span>
-              {item.name}
-              {item.note && <em> · Obs.: {item.note}</em>}
-            </span>
-            <span className="mesa-edit__qty">
-              <button type="button" className="btn btn--ghost" aria-label={`Menos um ${item.name}`} onClick={() => setItems(editItems(items, [{ kind: 'qty', index, qty: item.qty - 1 }]).items)}>
-                −
-              </button>
-              <strong>{item.qty}</strong>
-              <button type="button" className="btn btn--ghost" aria-label={`Mais um ${item.name}`} onClick={() => setItems(editItems(items, [{ kind: 'qty', index, qty: item.qty + 1 }]).items)}>
-                +
-              </button>
-              <button type="button" className="text-btn" aria-label={`Remover ${item.name}`} onClick={() => setItems(editItems(items, [{ kind: 'remove', index }]).items)}>
-                Remover
-              </button>
-            </span>
-          </li>
-        ))}
-      </ul>
-      {items.length === 0 && <p className="muted">Sem itens, o pedido é cancelado.</p>}
-      <div className="mesa-edit__add">
-        <label className="field">
-          <span>Adicionar item</span>
-          <select value={pick} onChange={(event) => setPick(event.target.value)}>
-            <option value="">Escolha no cardápio</option>
-            {products.map((product) => (
-              <option key={product.id} value={product.id}>
-                {product.name} · {formatPrice(Math.round(product.price * 100))}
-              </option>
-            ))}
-          </select>
-        </label>
-        <button type="button" className="btn btn--ghost" disabled={!pick} onClick={add}>
-          Adicionar
-        </button>
-      </div>
-      <p className="mesa-admin__total">Total do pedido: {formatPrice(total)}</p>
-      {error && (
-        <p className="alert" role="alert">
-          {error}
-        </p>
-      )}
-      <div className="actions">
-        <button type="button" className="btn" disabled={busy || !changed} onClick={() => void save()}>
-          {items.length === 0 ? 'Cancelar o pedido' : 'Salvar alterações'}
-        </button>
-        <button type="button" className="btn btn--ghost" onClick={onClose}>
-          Voltar
-        </button>
-      </div>
-    </Overlay>
-  )
-}
-
 type RefuseDialogProps = { order: TableOrder; onClose: () => void; onDone: (reason: string) => Promise<void> }
 
 /** Refuses a new order, or cancels one already accepted (in preparation or ready). Either way the customer sees why. */
@@ -701,6 +604,9 @@ function Panel({ user, desk }: PanelProps) {
   const [error, setError] = useState('')
   const [calls, setCalls] = useState<StaffCall[]>([])
   const [qrOpen, setQrOpen] = useState(false)
+  const [staffOpen, setStaffOpen] = useState(false)
+  const [staffToken, setStaffToken] = useState('')
+  const [staffSessions, setStaffSessions] = useState<StaffSessionRow[]>([])
   const [codes, setCodes] = useState<Map<string, string>>(new Map())
   const [status, setStatus] = useState<SalonStatus>({ open: true, qrChangedAtMs: null })
   const [prices, setPrices] = useState<PriceList | null | undefined>(undefined)
@@ -723,6 +629,8 @@ function Panel({ user, desk }: PanelProps) {
       watchOrdersSince(since, setOrders, fail),
       watchSessionsSince(Date.now() - 24 * 60 * 60 * 1000, setSessions, fail),
       watchAccessToken(setToken, fail),
+      watchStaffAccess(setStaffToken, () => undefined),
+      watchStaffSessions(setStaffSessions, () => undefined),
       watchCalls(setCalls, fail),
       watchTabCodes(setCodes, () => undefined),
       watchStatus(setStatus, () => undefined),
@@ -1005,6 +913,7 @@ function Panel({ user, desk }: PanelProps) {
         >
           <strong>{label}</strong>
           <span className="mesa-tile__name">{guest || 'Sem nome'}</span>
+          {tab?.attendant && <small className="mesa-tile__att">Atend.: {tab.attendant}</small>}
           {delay && <small>{delay.minutes} min</small>}
         </button>
       </li>
@@ -1080,6 +989,11 @@ function Panel({ user, desk }: PanelProps) {
           QR do salão
         </button>
       )}
+      {(!desk || desk.active) && (
+        <button type="button" className="btn btn--ghost" aria-haspopup="dialog" onClick={() => setStaffOpen(true)}>
+          Funcionários
+        </button>
+      )}
     </>
   )
   const strips = (
@@ -1153,7 +1067,25 @@ function Panel({ user, desk }: PanelProps) {
           {strips}
         </>
       )}
-      {qrOpen ? (
+      {staffOpen ? (
+        <StaffAccessSheet
+          token={staffToken}
+          sessions={staffSessions}
+          origin={QR_ORIGIN}
+          busy={busy === 'staff'}
+          onNewToken={() => void run('staff', () => saveStaffAccess(makeToken()), 'Não foi possível gerar o QR do funcionário.')}
+          onEnd={(uid) => void run('staff', () => endStaffSession(uid), 'Não foi possível encerrar o acesso.')}
+          onEndAll={() =>
+            void run(
+              'staff',
+              () =>
+                endAllStaffSessions(staffSessions.filter((session) => session.token === staffToken).map((session) => session.uid)),
+              'Não foi possível encerrar o acesso.',
+            )
+          }
+          onClose={() => setStaffOpen(false)}
+        />
+      ) : qrOpen ? (
         <QrSheet
           token={token}
           openTables={openTables}
@@ -1265,6 +1197,7 @@ function Panel({ user, desk }: PanelProps) {
                       >
                         <strong>{number}</strong>
                         <span className="mesa-tile__name">{guest || 'Sem nome'}</span>
+                        {tab.attendant && <small className="mesa-tile__att">Atend.: {tab.attendant}</small>}
                       </button>
                     </li>
                   )
@@ -1414,6 +1347,12 @@ function Panel({ user, desk }: PanelProps) {
                     <div>
                       <dt>Código da mesa</dt>
                       <dd data-testid="table-code">{codes.get(tab.id)}</dd>
+                    </div>
+                  )}
+                  {tab.attendant && (
+                    <div>
+                      <dt>Atendente</dt>
+                      <dd data-testid="table-attendant">{tab.attendant}</dd>
                     </div>
                   )}
                   <div>

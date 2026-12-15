@@ -56,6 +56,8 @@ export function parseTab(id: string, data: Data): Tab {
         (entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].trim() !== '',
       ),
     ),
+    attendant: text(data.attendant),
+    clientName: text(data.clientName),
   }
 }
 

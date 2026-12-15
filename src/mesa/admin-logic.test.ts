@@ -6,7 +6,7 @@ const min = (n: number) => n * 60_000
 const tab = (extra: Partial<Tab> = {}): Tab => ({
   id: 't1', hostUid: 'h', table: 1, state: 'mesa', openedAtMs: NOW - min(60), seatedAtMs: NOW - min(60), ordered: true,
   billRequested: false, billRequestedAtMs: null, billAck: false, totalCents: 0, closedAtMs: null, paidWith: '', names: [],
-  approved: true, removed: [], nameOverrides: {}, ...extra,
+  approved: true, removed: [], nameOverrides: {}, attendant: '', clientName: '', ...extra,
 })
 const order = (status: TableOrder['status'], agoMin: number, extra: Partial<TableOrder> = {}): TableOrder => ({
   id: `o-${status}-${agoMin}`, tabId: 't1', customerId: 'u', customerName: 'Ana', items: [], totalCents: 1000, status, reason: '', createdAtMs: NOW - min(agoMin), ...extra,

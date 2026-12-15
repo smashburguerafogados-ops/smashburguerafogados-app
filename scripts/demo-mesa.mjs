@@ -18,6 +18,8 @@ const FIRESTORE_PORT = 8180
 const AUTH_PORT = 9199
 // A new throwaway login for every run. It only exists inside the emulator.
 const ADMIN = { email: 'admin@demo.local', password: randomBytes(5).toString('hex') }
+// The employees' QR token, also new on every run.
+const STAFF_TOKEN = randomBytes(18).toString('hex')
 const children = []
 
 function stop() {
@@ -108,6 +110,7 @@ async function seed() {
   await put('tableConfig/salon', { openTables: 8 })
   await put('tableConfig/status', { open: true })
   await put('tableConfig/access', { token: 'demo-token' })
+  await put('tableConfig/staffAccess', { token: STAFF_TOKEN })
 
   const categories = [
     ['burgers', 'Smash Burgers', 1],
@@ -131,19 +134,22 @@ async function seed() {
     [1, 'Marcos', 12, false, [['enviado', 2, [line('smash-duplo', 'Smash Duplo', 3400, 2), line('batata-g', 'Batata G', 2200, 1)]]]],
     [3, 'Ana Paula', 25, false, [['preparo', 15, [line('smash-bacon', 'Smash Bacon', 3600, 1)]], ['enviado', 1, [line('milkshake', 'Milkshake', 2400, 1)]]]],
     [4, 'Roberto', 50, true, [['pronto', 20, [line('smash-simples', 'Smash Simples', 2600, 3)]]]],
-    [6, 'Camila', 3, false, [['preparo', 1, [line('smash-simples', 'Smash Simples', 2600, 1), line('refri', 'Refri', 700, 1)]]]],
+    // Seated by an employee: no customer phone, the atendimento carries the attendant and the client's name.
+    [6, 'Camila', 3, false, [['preparo', 1, [line('smash-simples', 'Smash Simples', 2600, 1), line('refri', 'Refri', 700, 1)]]], 'Carlos'],
   ]
-  for (const [table, name, minutes, bill, orders] of tables) {
+  for (const [table, name, minutes, bill, orders, attendant] of tables) {
     const tabId = `demo-tab-${table}`
-    const hostUid = `demo-host-${table}`
+    const hostUid = attendant ? 'demo-staff-carlos' : `demo-host-${table}`
     const paid = orders.filter(([status]) => status === 'preparo' || status === 'pronto').reduce((sum, [, , items]) => sum + items.reduce((s, i) => s + i.priceCents * i.qty, 0), 0)
     await put(`tabs/${tabId}`, {
       hostUid, table, state: 'mesa', openedAt: ago(minutes), seatedAt: ago(minutes), ordered: true, approved: true,
       billRequested: bill, billAck: false, totalCents: paid,
       ...(bill ? { billRequestedAt: ago(4) } : {}),
+      ...(attendant ? { attendant, clientName: name } : {}),
     })
     await put(`tables/${table}`, { number: table, tabId, seatedAt: ago(minutes) })
-    await put(`tableSessions/${hostUid}`, { name, startedAt: ago(minutes), tabId, joinCode: String(1000 + table * 111) })
+    if (attendant) await put(`tabCodes/${tabId}`, { code: String(1000 + table * 111), hostUid })
+    else await put(`tableSessions/${hostUid}`, { name, startedAt: ago(minutes), tabId, joinCode: String(1000 + table * 111) })
     let index = 0
     for (const [status, minutesAgo, items] of orders) {
       index += 1
@@ -165,6 +171,7 @@ console.log(`
 Pronto. Abra:
   Painel do admin: http://127.0.0.1:5174/admin   (login ${ADMIN.email} / ${ADMIN.password})
   App do cliente:  http://127.0.0.1:5174/
+  Funcionário:     http://127.0.0.1:5174/atendente?s=${STAFF_TOKEN}
 Ctrl+C para parar.
 `)
 const vite = join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js')

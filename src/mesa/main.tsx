@@ -9,6 +9,7 @@ import '../menu.css'
 import '../typography.css'
 import './mesa.css'
 
+const MesaStaff = lazy(() => import('./MesaStaff').then((module) => ({ default: module.MesaStaff })))
 const MesaAdmin = lazy(() => import('./MesaAdmin').then((module) => ({ default: module.MesaAdmin })))
 
 /** The customer side wears the delivery theme. The admin panel does not. */
@@ -45,6 +46,14 @@ function MesaRoutes() {
           element={
             <Suspense fallback={<p className="muted mesa-admin__loading" role="status">Abrindo o painel.</p>}>
               <MesaAdmin />
+            </Suspense>
+          }
+        />
+        <Route
+          path="/atendente"
+          element={
+            <Suspense fallback={<p className="muted mesa-admin__loading" role="status">Abrindo.</p>}>
+              <MesaStaff />
             </Suspense>
           }
         />

@@ -26,6 +26,10 @@ export type Tab = {
   removed: string[]
   /** Names the admin corrected, by phone uid. */
   nameOverrides: Record<string, string>
+  /** The employee who seated and serves this atendimento. Empty when the client sat alone. */
+  attendant: string
+  /** The client's name, as the employee typed it when seating. Empty when the client sat alone. */
+  clientName: string
 }
 
 /** tables/{number}: which atendimento sits there. An empty tabId is a free table. */
@@ -280,6 +284,22 @@ export function scanUrl(origin: string, token: string, table = 0): string {
   return table > 0 ? `${base}&m=${table}` : base
 }
 
+/**
+ * One fixed color per table. The hue steps by the golden angle, so any two neighbors differ and
+ * no table number (9, 17, 30...) ever repeats the color of another one.
+ */
+export function tableColor(number: number): string {
+  const n = Math.max(number, 1)
+  const hue = Math.round((n * 137.508) % 360)
+  const lightness = 58 + (n % 3) * 4
+  return `hsl(${hue} 72% ${lightness}%)`
+}
+
+/** The employees' QR: one for all of them, at its own path. */
+export function staffUrl(origin: string, token: string): string {
+  return `${origin.replace(/\/$/, '')}/atendente?s=${encodeURIComponent(token)}`
+}
+
 export type ScanChoice =
   /** The phone already has an open atendimento: back to it. */
   | { kind: 'mine' }
@@ -361,7 +381,9 @@ export function tabMembers(tab: Tab, sessions: TableSession[], orders: TableOrde
   const byUid = new Map<string, string>()
   const members = sessions.filter((session) => session.tabId === tab.id && session.name)
   members.sort((a, b) => (a.uid === tab.hostUid ? -1 : b.uid === tab.hostUid ? 1 : 0))
-  for (const session of members) byUid.set(session.uid, session.name)
+  /* An employee seated the client: the name exists before the client's phone or any order does. */
+  if (tab.clientName) byUid.set(tab.hostUid, tab.clientName)
+  for (const session of members) if (!byUid.has(session.uid)) byUid.set(session.uid, session.name)
   for (const order of orders) {
     if (order.tabId === tab.id && order.customerName && !byUid.has(order.customerId)) byUid.set(order.customerId, order.customerName)
   }
