@@ -65,6 +65,21 @@ export function takeScan(): Scan {
   }
 }
 
+/** The staff QR arrives once in the address, as `?s=`. It is taken out so a copied link carries no token. */
+export function takeStaffScan(): string {
+  try {
+    const url = new URL(window.location.href)
+    const token = (url.searchParams.get('s') ?? '').trim()
+    if (url.searchParams.has('s')) {
+      url.searchParams.delete('s')
+      window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+    }
+    return token
+  } catch {
+    return ''
+  }
+}
+
 export type CartCheck = {
   lines: CartLine[]
   /** Names of lines taken out: the product is sold out or left the menu. */

@@ -131,6 +131,15 @@ rules_version = '2';
 // taken, or it wants a waiter). The admin reads and clears it.
 // Names typed by customers cannot carry control or text-direction characters.
 //
+// staffSessions/{uid} is an employee's phone: it scanned the staff QR (the token
+// in tableConfig/staffAccess, admin only) and typed a name. isStaff() holds
+// while that session exists and its token is still the current one, so the
+// admin ends one phone by deleting its session, and every phone by changing
+// the token. Staff reads the salon, seats a client at a free table, places and
+// edits orders, cancels them, asks for the bill and closes an atendimento with
+// its payment. It cannot accept, mark ready or refuse an order: that stays with
+// the admin.
+//
 // connection_tests is locked. Everything else is denied.
 
 service cloud.firestore {
@@ -327,7 +336,7 @@ service cloud.firestore {
     function tableRevenueCreate(revenueId) {
       let data = request.resource.data;
       let tab = getAfter(tabPath(data.tabId)).data;
-      return isAdmin()
+      return (isAdmin() || isStaff())
         && data.keys().hasOnly(['orderId', 'tabId', 'origem', 'totalCents', 'finalizedAtMs'])
         && data.origem == 'mesa'
         && data.tabId is string
@@ -376,6 +385,24 @@ service cloud.firestore {
 
     function tableToken() {
       return get(/databases/$(database)/documents/tableConfig/access).data.token;
+    }
+
+    function staffPath(uid) {
+      return /databases/$(database)/documents/staffSessions/$(uid);
+    }
+
+    function staffToken() {
+      return get(/databases/$(database)/documents/tableConfig/staffAccess).data.token;
+    }
+
+    // A missing session or token document makes the read fail, which denies.
+    function isStaff() {
+      return request.auth != null
+        && get(staffPath(request.auth.uid)).data.token == staffToken();
+    }
+
+    function staffName() {
+      return get(staffPath(request.auth.uid)).data.name;
     }
 
     function openTables() {
@@ -428,7 +455,11 @@ service cloud.firestore {
 
     match /tableConfig/{configId} {
       allow read: if configId == 'salon' || configId == 'status';
-      allow read: if (configId == 'access' || configId == 'prices') && isAdmin();
+      allow read: if (configId == 'access' || configId == 'prices' || configId == 'staffAccess') && isAdmin();
+      allow write: if configId == 'staffAccess' && isAdmin()
+        && request.resource.data.keys().hasOnly(['token'])
+        && request.resource.data.token is string
+        && request.resource.data.token.size() >= 16;
       allow write: if configId == 'status' && statusWrite();
       allow write: if configId == 'prices' && pricesWrite();
       allow write: if configId == 'salon' && isAdmin()
@@ -473,6 +504,62 @@ service cloud.firestore {
       allow read: if signedInAs(uid);
       allow create, update: if sessionWrite(uid);
       allow delete: if isAdmin();
+    }
+
+    match /staffSessions/{uid} {
+      allow read: if isAdmin() || signedInAs(uid);
+      allow create, update: if signedInAs(uid)
+        && request.resource.data.keys().hasOnly(['name', 'token', 'startedAt'])
+        && cleanName(request.resource.data.name)
+        && request.resource.data.token == staffToken()
+        && request.resource.data.startedAt == request.time;
+      allow delete: if isAdmin() || signedInAs(uid);
+    }
+
+    function staffTabCreate(tabId) {
+      let data = request.resource.data;
+      return isStaff()
+        && data.keys().hasOnly(['hostUid', 'table', 'state', 'openedAt', 'seatedAt', 'ordered',
+          'billRequested', 'billRequestedAt', 'billAck', 'totalCents', 'closedAt', 'paidWith',
+          'attendant', 'clientName'])
+        && data.hostUid == request.auth.uid
+        && data.attendant == staffName()
+        && cleanName(data.clientName)
+        && data.state == 'mesa'
+        && data.table is int
+        && data.table >= 1
+        && data.table <= openTables()
+        && data.openedAt == request.time
+        && data.seatedAt == request.time
+        && data.ordered == false
+        && data.billRequested == false
+        && data.billRequestedAt == null
+        && data.billAck == false
+        && data.totalCents == 0
+        && data.closedAt == null
+        && data.paidWith == ''
+        && getAfter(tablePath(string(data.table))).data.tabId == tabId;
+    }
+
+    function staffTabUpdate() {
+      let data = request.resource.data;
+      let changed = data.diff(resource.data).affectedKeys();
+      return isStaff()
+        && resource.data.state == 'mesa'
+        && ((changed.hasOnly(['billRequested', 'billRequestedAt', 'billAck'])
+            && data.billRequested == true
+            && data.billRequestedAt == request.time
+            && data.billAck == false)
+          || (changed.hasOnly(['ordered']) && data.ordered == true)
+          || (changed.hasOnly(['state', 'totalCents', 'closedAt', 'paidWith', 'names', 'billAck'])
+            && data.state == 'fechado'
+            && data.closedAt == request.time
+            && data.totalCents is int
+            && data.totalCents >= 0
+            && data.paidWith in ['', 'pix', 'cartao', 'dinheiro']
+            && data.names is list
+            && data.names.size() <= 20
+            && data.billAck == true));
     }
 
     function tabCreate(tabId) {
@@ -543,7 +630,7 @@ service cloud.firestore {
     }
 
     match /tabs/{tabId} {
-      allow read: if isAdmin();
+      allow read: if isAdmin() || isStaff();
       allow read: if request.auth != null && resource.data.state in ['fila', 'mesa'];
       allow read: if request.auth != null && resource.data.hostUid == request.auth.uid;
       allow read: if tabMember(tabId);
@@ -551,13 +638,20 @@ service cloud.firestore {
         && get(/databases/$(database)/documents/tables/$(string(resource.data.table))).data.tabId == tabId;
       // A new queue tab is written in the same batch as the session, so the phone can start listening before it exists.
       allow get: if request.auth != null && resource == null;
-      allow create: if tabCreate(tabId);
-      allow update: if isAdmin() || tabSeat(tabId) || tabOrdered(tabId) || tabBill(tabId) || tabLeave();
+      allow create: if tabCreate(tabId) || staffTabCreate(tabId);
+      allow update: if isAdmin() || tabSeat(tabId) || tabOrdered(tabId) || tabBill(tabId) || tabLeave() || staffTabUpdate();
       allow delete: if isAdmin();
     }
 
     match /tabCodes/{tabId} {
-      allow read: if isAdmin();
+      allow read: if isAdmin() || isStaff();
+      allow create: if isStaff()
+        && request.resource.data.keys().hasOnly(['code', 'hostUid'])
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.code is string
+        && request.resource.data.code.matches('[0-9]{4}')
+        && !exists(tabPath(tabId))
+        && getAfter(tabPath(tabId)).data.hostUid == request.auth.uid;
       allow read: if request.auth != null && resource.data.hostUid == request.auth.uid;
       allow read: if tabMember(tabId);
       allow create: if request.auth != null
@@ -592,9 +686,36 @@ service cloud.firestore {
         && tableFree();
     }
 
+    function staffClaim(number) {
+      let data = request.resource.data;
+      let tab = getAfter(tabPath(data.tabId)).data;
+      return isStaff()
+        && data.keys().hasOnly(['number', 'tabId', 'seatedAt'])
+        && data.number == int(number)
+        && data.number >= 1
+        && data.number <= openTables()
+        && data.seatedAt == request.time
+        && tab.hostUid == request.auth.uid
+        && tab.state == 'mesa'
+        && tab.table == data.number
+        && tableFree();
+    }
+
+    function staffRelease(number) {
+      let data = request.resource.data;
+      return isStaff()
+        && resource != null
+        && resource.data.tabId != ''
+        && data.keys().hasOnly(['number', 'tabId', 'seatedAt'])
+        && data.number == int(number)
+        && data.tabId == ''
+        && data.seatedAt == request.time
+        && getAfter(tabPath(resource.data.tabId)).data.state == 'fechado';
+    }
+
     match /tables/{number} {
       allow read: if request.auth != null;
-      allow create, update: if isAdmin() || tableClaim(number);
+      allow create, update: if isAdmin() || tableClaim(number) || staffClaim(number) || staffRelease(number);
       allow delete: if isAdmin();
     }
 
@@ -676,6 +797,56 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time;
     }
 
+    function staffOrderCreate() {
+      let data = request.resource.data;
+      return isStaff()
+        && data.keys().hasOnly(['tabId', 'customerId', 'customerName', 'items', 'totalCents',
+          'status', 'reason', 'createdAt', 'createdAtMs', 'updatedAt', 'staffName'])
+        && data.staffName == staffName()
+        && data.customerId == request.auth.uid
+        && data.tabId is string
+        && data.tabId != ''
+        && get(tabPath(data.tabId)).data.state == 'mesa'
+        && data.status == 'enviado'
+        && data.reason == ''
+        && cleanName(data.customerName)
+        && data.items is list
+        && data.items.size() > 0
+        && data.items.size() <= 50
+        && data.totalCents is int
+        && data.totalCents > 0
+        && data.createdAtMs is int
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && orderLinesOk(data.items, data.totalCents);
+    }
+
+    function staffOrderEdit() {
+      let data = request.resource.data;
+      return isStaff()
+        && resource.data.status in ['enviado', 'preparo', 'pronto']
+        && data.status == resource.data.status
+        && data.diff(resource.data).affectedKeys().hasOnly(['items', 'totalCents', 'staffEdited', 'updatedAt'])
+        && data.updatedAt == request.time
+        && data.items is list
+        && data.items.size() > 0
+        && data.items.size() <= 50
+        && data.totalCents is int
+        && data.totalCents > 0
+        && orderLinesOk(data.items, data.totalCents);
+    }
+
+    function staffOrderCancel() {
+      let data = request.resource.data;
+      return isStaff()
+        && resource.data.status in ['enviado', 'preparo', 'pronto']
+        && data.status == 'cancelado'
+        && data.diff(resource.data).affectedKeys().hasOnly(['status', 'reason', 'updatedAt'])
+        && data.reason is string
+        && data.reason.size() <= 200
+        && data.updatedAt == request.time;
+    }
+
     function tableOrderAdmin() {
       let next = request.resource.data.status;
       return isAdmin()
@@ -685,11 +856,16 @@ service cloud.firestore {
     }
 
     match /tableOrders/{orderId} {
-      allow read: if isAdmin();
+      allow read: if isAdmin() || isStaff();
       allow read: if request.auth != null && resource.data.customerId == request.auth.uid;
       allow read: if tabMember(resource.data.tabId);
+      // Staff has its own allow lines, and its orders carry staffName so a customer's check fails at
+      // once on the extra key: rules share a budget of 1000 expressions per request, and the price
+      // check of a full order takes most of it.
       allow create: if tableOrderCreate();
+      allow create: if staffOrderCreate();
       allow update: if tableOrderAdmin() || tableOrderCancel();
+      allow update: if staffOrderEdit() || staffOrderCancel();
       allow delete: if isAdmin();
     }
 

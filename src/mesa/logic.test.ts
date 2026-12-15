@@ -65,6 +65,8 @@ function tab(id: string, extra: Partial<Tab> = {}): Tab {
     approved: false,
     removed: [],
     nameOverrides: {},
+    attendant: '',
+    clientName: '',
     ...extra,
   }
 }

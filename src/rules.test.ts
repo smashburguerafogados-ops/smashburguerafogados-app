@@ -157,7 +157,8 @@ describe('firestore.rules', () => {
   it('keeps the QR token admin-only and the open table count public', () => {
     const config = block('tableConfig')
     expect(config).toContain("allow read: if configId == 'salon' || configId == 'status';")
-    expect(config).toContain("allow read: if (configId == 'access' || configId == 'prices') && isAdmin();")
+    expect(config).toContain("allow read: if (configId == 'access' || configId == 'prices' || configId == 'staffAccess') && isAdmin();")
+    expect(config).toContain("allow write: if configId == 'staffAccess' && isAdmin()")
     expect(config).not.toMatch(/allow write: if configId == '[a-z]+';/)
     expect(config.match(/allow write: if configId == '(salon|access)' && isAdmin\(\)/g)?.length).toBe(2)
     expect(config).toContain("allow write: if configId == 'status' && statusWrite();")
@@ -195,7 +196,7 @@ describe('firestore.rules', () => {
     expect(accept).toContain("get(tabPath(resource.data.tabId)).data.state == 'mesa'")
     const orders = block('tableOrders')
     expect(orders.match(/allow read:.*;/g)).toEqual([
-      'allow read: if isAdmin();',
+      'allow read: if isAdmin() || isStaff();',
       'allow read: if request.auth != null && resource.data.customerId == request.auth.uid;',
       'allow read: if tabMember(resource.data.tabId);',
     ])
@@ -210,15 +211,54 @@ describe('firestore.rules', () => {
     const claim = rules.slice(rules.indexOf('function tableClaim('), rules.indexOf('match /tables/'))
     expect(claim).toContain('data.number <= openTables()')
     expect(claim).toContain('tableFree()')
-    expect(block('tables')).toContain('allow create, update: if isAdmin() || tableClaim(number);')
+    expect(block('tables')).toContain('allow create, update: if isAdmin() || tableClaim(number) || staffClaim(number) || staffRelease(number);')
     const codes = block('tabCodes')
     expect(codes).toContain("request.resource.data.code.matches('[0-9]{4}')")
     expect(codes).toContain('allow update: if false;')
   })
 
-  it('records a closed table in faturamento once, by the admin, with origem mesa', () => {
+  it('lets an employee in only while its session carries the current staff token', () => {
+    const fn = rules.slice(rules.indexOf('function isStaff()'), rules.indexOf('function staffName()'))
+    expect(fn).toContain('get(staffPath(request.auth.uid)).data.token == staffToken()')
+    expect(rules).toContain('tableConfig/staffAccess')
+    const sessions = block('staffSessions')
+    expect(sessions).toContain('allow read: if isAdmin() || signedInAs(uid);')
+    expect(sessions).toContain('request.resource.data.token == staffToken()')
+    expect(sessions).toContain('request.resource.data.startedAt == request.time')
+    expect(sessions).toContain('allow delete: if isAdmin() || signedInAs(uid);')
+  })
+
+  it('keeps accepting, refusing and marking ready with the admin, even for an employee', () => {
+    const edit = rules.slice(rules.indexOf('function staffOrderEdit()'), rules.indexOf('function staffOrderCancel()'))
+    expect(edit).toContain('data.status == resource.data.status')
+    expect(edit).toContain("hasOnly(['items', 'totalCents', 'staffEdited', 'updatedAt'])")
+    expect(edit).toContain('orderLinesOk(data.items, data.totalCents)')
+    const cancel = rules.slice(rules.indexOf('function staffOrderCancel()'), rules.indexOf('function tableOrderAdmin()'))
+    expect(cancel).toContain("data.status == 'cancelado'")
+    expect(cancel).not.toContain("data.status == 'preparo'")
+    expect(cancel).not.toContain("data.status == 'pronto'")
+    const create = rules.slice(rules.indexOf('function staffOrderCreate()'), rules.indexOf('function staffOrderEdit()'))
+    expect(create).toContain("data.status == 'enviado'")
+    expect(create).toContain('data.staffName == staffName()')
+    const orders = block('tableOrders')
+    expect(orders).toContain('allow create: if staffOrderCreate();')
+    expect(orders).toContain('allow update: if staffOrderEdit() || staffOrderCancel();')
+  })
+
+  it('lets an employee close only an open atendimento, paid in cash, Pix or card', () => {
+    const update = rules.slice(rules.indexOf('function staffTabUpdate()'), rules.indexOf('function tabCreate('))
+    expect(update).toContain("resource.data.state == 'mesa'")
+    expect(update).toContain("data.paidWith in ['', 'pix', 'cartao', 'dinheiro']")
+    expect(update).not.toContain('cortesia')
+    expect(update).not.toContain('nao_pago')
+    const create = rules.slice(rules.indexOf('function staffTabCreate('), rules.indexOf('function staffTabUpdate()'))
+    expect(create).toContain('data.attendant == staffName()')
+    expect(create).toContain('data.table <= openTables()')
+  })
+
+  it('records a closed table in faturamento once, by the admin or the employee who closed it, with origem mesa', () => {
     const revenue = rules.slice(rules.indexOf('function tableRevenueCreate('), rules.indexOf('match /faturamento/'))
-    expect(revenue).toContain('isAdmin()')
+    expect(revenue).toContain('(isAdmin() || isStaff())')
     expect(revenue).toContain("data.origem == 'mesa'")
     expect(revenue).toContain("revenueId == 'mesa_' + data.tabId")
     expect(revenue).toContain('data.totalCents == tab.totalCents')

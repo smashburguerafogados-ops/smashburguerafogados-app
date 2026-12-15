@@ -16,11 +16,14 @@ import {
 import { db } from '../lib/firebase'
 import {
   cleanName,
+  dataOf,
+  millis,
   parseCall,
   parseSession,
   parseTab,
   parseTableOrder,
   seatFromQueue as seatFromQueueIn,
+  text,
   watchSalon as watchSalonIn,
   watchStatus as watchStatusIn,
   watchTables as watchTablesIn,
@@ -294,5 +297,52 @@ export async function removeMember(tab: Tab, uid: string): Promise<void> {
   const batch = writeBatch(db)
   batch.update(doc(db, 'tabs', tab.id), { removed: arrayUnion(uid) })
   batch.delete(doc(db, 'tableSessions', uid))
+  await batch.commit()
+}
+
+/* The employees' access: the QR token and who is in. Rules compare each session with the token. */
+
+export function watchStaffAccess(onNext: (token: string) => void, onError: () => void): () => void {
+  return onSnapshot(
+    doc(db, 'tableConfig', 'staffAccess'),
+    (snapshot) => {
+      const token = snapshot.exists() ? (snapshot.data() as Data).token : ''
+      onNext(typeof token === 'string' ? token : '')
+    },
+    () => onError(),
+  )
+}
+
+/** A new token ends every employee's access, since the rules compare each session with it. */
+export async function saveStaffAccess(token: string): Promise<void> {
+  await setDoc(doc(db, 'tableConfig', 'staffAccess'), { token })
+}
+
+/** A session as the admin lists it. One whose token is no longer the current one is already shut out. */
+export type StaffSessionRow = { uid: string; name: string; startedAtMs: number | null; token: string }
+
+export function watchStaffSessions(onNext: (sessions: StaffSessionRow[]) => void, onError: () => void): () => void {
+  return onSnapshot(
+    collection(db, 'staffSessions'),
+    (snapshot: Docs) =>
+      onNext(
+        snapshot.docs
+          .map((entry) => {
+            const data = dataOf(entry)
+            return { uid: entry.id, name: text(data.name), startedAtMs: millis(data.startedAt), token: text(data.token) }
+          })
+          .sort((a, b) => (a.startedAtMs ?? 0) - (b.startedAtMs ?? 0)),
+      ),
+    () => onError(),
+  )
+}
+
+export async function endStaffSession(uid: string): Promise<void> {
+  await deleteDoc(doc(db, 'staffSessions', uid))
+}
+
+export async function endAllStaffSessions(uids: string[]): Promise<void> {
+  const batch = writeBatch(db)
+  for (const uid of uids) batch.delete(doc(db, 'staffSessions', uid))
   await batch.commit()
 }

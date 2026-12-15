@@ -24,6 +24,8 @@ const tab: Tab = {
   approved: true,
   removed: [],
   nameOverrides: {},
+  attendant: '',
+  clientName: '',
 }
 const view: TableView = { kind: 'seated', tab }
 
