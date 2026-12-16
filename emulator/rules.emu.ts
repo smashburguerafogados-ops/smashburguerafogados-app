@@ -84,11 +84,11 @@ async function scan(uid: string, tabId = '', joinCode = '') {
 }
 
 /** Host takes table `number` with a fresh tab, in one batch, like the app. */
-function claimBatch(db: Firestore, uid: string, tabId: string, number: number, code = '1234') {
+function claimBatch(db: Firestore, uid: string, tabId: string, number: number, code = '1234', masterKey?: string) {
   const batch = writeBatch(db)
   batch.set(doc(db, 'tableSessions', uid), { name: 'Ana', token: TOKEN, startedAt: serverTimestamp(), tabId, joinCode: '' })
   batch.set(doc(db, 'tabs', tabId), newTab(uid, 'mesa', number))
-  batch.set(doc(db, 'tabCodes', tabId), { code, hostUid: uid })
+  batch.set(doc(db, 'tabCodes', tabId), { code, hostUid: uid, ...(masterKey === undefined ? {} : { masterKey }) })
   batch.set(doc(db, 'tables', String(number)), { number, tabId, seatedAt: serverTimestamp() })
   return batch.commit()
 }
@@ -176,9 +176,10 @@ describe('table config', () => {
 })
 
 describe('scan session', () => {
-  it('needs the QR token and the server clock', async () => {
+  it('accepts any QR token (a QR already on a table never stops) and needs the server clock', async () => {
     const db = anon('a1')
-    await assertFails(setDoc(doc(db, 'tableSessions', 'a1'), { name: 'Ana', token: 'errado-0123456789', startedAt: serverTimestamp(), tabId: '', joinCode: '' }))
+    await assertSucceeds(setDoc(doc(db, 'tableSessions', 'a1'), { name: 'Ana', token: 'token-antigo-0123456789', startedAt: serverTimestamp(), tabId: '', joinCode: '' }))
+    await assertSucceeds(setDoc(doc(db, 'tableSessions', 'a1'), { name: 'Ana', token: 'qr', startedAt: serverTimestamp(), tabId: '', joinCode: '' }))
     await assertFails(setDoc(doc(db, 'tableSessions', 'a1'), { name: 'Ana', token: TOKEN, startedAt: minutesAgo(1), tabId: '', joinCode: '' }))
     await assertSucceeds(setDoc(doc(db, 'tableSessions', 'a1'), { name: 'Ana', token: TOKEN, startedAt: serverTimestamp(), tabId: '', joinCode: '' }))
     await assertFails(getDoc(doc(anon('a2'), 'tableSessions', 'a1')))
@@ -310,13 +311,13 @@ describe('table orders', () => {
     await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1')))
   })
 
-  it('stops every session when the admin rotates the QR token', async () => {
+  it('keeps a session working when the saved QR token changes: the QR is not checked', async () => {
     const db = await scan('a1')
     await claimBatch(db, 'a1', 'tab1', 1)
     await seed(async (raw) => {
       await setDoc(doc(raw, 'tableConfig', 'access'), { token: 'novo-token-0123456789' })
     })
-    await assertFails(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1')))
+    await assertSucceeds(setDoc(doc(collection(db, 'tableOrders')), order('a1', 'tab1')))
   })
 
   it('refuses orders outside the opening hours', async () => {
@@ -526,7 +527,7 @@ describe('admin-only atendimento fields', () => {
 })
 
 describe('table code tries (S10)', () => {
-  it('allows 5 tries every 3 hours and needs the try to match the code', async () => {
+  it('allows 3 tries every 3 hours and needs the try to match the code', async () => {
     await seatedHost()
     const db = await scan('b1')
     const tries = doc(db, 'joinTries', 'b1')
@@ -535,11 +536,9 @@ describe('table code tries (S10)', () => {
     const first = (await getDoc(tries)).data()!.firstAt
     await assertFails(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '1111' }))
     await assertFails(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '1234' }))
-    for (const [n, code] of [[2, '2222'], [3, '3333'], [4, '4444']] as const) {
-      await assertSucceeds(setDoc(tries, { code, tries: n, firstAt: first }))
-    }
-    await assertSucceeds(setDoc(tries, { code: '1234', tries: 5, firstAt: first }))
-    await assertFails(setDoc(tries, { code: '1234', tries: 6, firstAt: first }))
+    await assertSucceeds(setDoc(tries, { code: '2222', tries: 2, firstAt: first }))
+    await assertSucceeds(setDoc(tries, { code: '1234', tries: 3, firstAt: first }))
+    await assertFails(setDoc(tries, { code: '1234', tries: 4, firstAt: first }))
     await assertFails(setDoc(tries, { code: '1234', tries: 1, firstAt: serverTimestamp() }))
     await assertSucceeds(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '1234' }))
     await assertFails(getDoc(doc(anon('s1'), 'joinTries', 'b1')))
@@ -619,7 +618,7 @@ describe('QR per table and approval (S1, S12, S31)', () => {
     await assertSucceeds(approve.commit())
   })
 
-  it('rotates the token and records when, so phones can say the QR changed', async () => {
+  it('lets the admin still rotate the saved token, but an old QR keeps opening the app', async () => {
     const staff = admin()
     const batch = writeBatch(staff)
     batch.set(doc(staff, 'tableConfig', 'access'), { token: 'novo-token-com-24-letras' })
@@ -627,7 +626,7 @@ describe('QR per table and approval (S1, S12, S31)', () => {
     await assertSucceeds(batch.commit())
     const phone = anon('a1')
     await assertSucceeds(getDoc(doc(phone, 'tableConfig', 'status')))
-    await assertFails(
+    await assertSucceeds(
       setDoc(doc(phone, 'tableSessions', 'a1'), { name: 'Ana', token: TOKEN, startedAt: serverTimestamp(), tabId: '', joinCode: '' }),
     )
   })
@@ -833,7 +832,7 @@ describe('employees at the salon', () => {
   function staffSeat(db: Firestore, uid: string, name: string, tabId: string, number: number, client = 'Marcos', extra: Record<string, unknown> = {}) {
     const batch = writeBatch(db)
     batch.set(doc(db, 'tabs', tabId), { ...newTab(uid, 'mesa', number), attendant: name, clientName: client, ...extra })
-    batch.set(doc(db, 'tabCodes', tabId), { code: '4821', hostUid: uid })
+    batch.set(doc(db, 'tabCodes', tabId), { code: '4821', hostUid: uid, masterKey: client.toLowerCase() })
     batch.set(doc(db, 'tables', String(number)), { number, tabId, seatedAt: serverTimestamp() })
     return batch.commit()
   }
@@ -1001,10 +1000,85 @@ describe('employees at the salon', () => {
     await assertSucceeds(getDocs(query(collection(db, 'tableOrders'), where('tabId', '==', 'st1'))))
   })
 
+  it('lets the client who scans a table seated by an employee join it by the name the employee typed', async () => {
+    await seatedByStaff()
+    const db = await scan('c1')
+    const tries = doc(db, 'joinTries', 'c1')
+    await assertSucceeds(setDoc(tries, { code: 'marcos', tries: 1, firstAt: serverTimestamp() }))
+    await assertSucceeds(updateDoc(doc(db, 'tableSessions', 'c1'), { tabId: 'st1', joinCode: '', joinKey: 'marcos', name: 'Marcos' }))
+    await assertSucceeds(getDocs(query(collection(db, 'tableOrders'), where('tabId', '==', 'st1'))))
+  })
+
   it('keeps a plain customer out of the staff paths', async () => {
     const db = await scan('c1')
     await assertFails(staffSeat(db, 'c1', 'Carlos', 'st1', 1))
     await assertFails(getDocs(collection(db, 'tabCodes')))
     await assertFails(getDocs(query(collection(db, 'tableOrders'), where('createdAtMs', '>=', 0))))
+  })
+})
+
+describe('joining a table by the name of its first client', () => {
+  async function tableOf(master: string | undefined) {
+    const db = await scan('h1')
+    await claimBatch(db, 'h1', 'tab1', 1, '1234', master)
+    return db
+  }
+
+  function tryName(db: Firestore, uid: string, n: number, key: string, first?: unknown) {
+    return setDoc(doc(db, 'joinTries', uid), { code: key, tries: n, firstAt: first ?? serverTimestamp() })
+  }
+
+  it('lets a second person in with the right name, shown as "Marcos (Calita)", and no code', async () => {
+    await tableOf('marcos')
+    const db = await scan('b1')
+    await assertSucceeds(tryName(db, 'b1', 1, 'marcos'))
+    await assertSucceeds(
+      setDoc(doc(db, 'tableSessions', 'b1'), { name: 'Marcos (Calita)', token: 'qr', startedAt: serverTimestamp(), tabId: 'tab1', joinCode: '', joinKey: 'marcos' }),
+    )
+    await assertSucceeds(getDocs(query(collection(db, 'tableOrders'), where('tabId', '==', 'tab1'))))
+  })
+
+  it('refuses a wrong name, a name that was not tried first, and a table with no saved name', async () => {
+    await tableOf('marcos')
+    const db = await scan('b1')
+    await assertSucceeds(tryName(db, 'b1', 1, 'outro')) // the try matches, the name does not
+    await assertFails(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '', joinKey: 'outro' }))
+    await assertFails(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '', joinKey: 'marcos' })) // the right name was never tried
+    await seed(async (raw) => {
+      await setDoc(doc(raw, 'tabCodes', 'tab2'), { code: '9999', hostUid: 'h2' })
+      await setDoc(doc(raw, 'tabs', 'tab2'), newTab('h2', 'mesa', 2))
+    })
+    const old = await scan('c1')
+    await assertSucceeds(tryName(old, 'c1', 1, 'qualquer'))
+    await assertFails(updateDoc(doc(old, 'tableSessions', 'c1'), { tabId: 'tab2', joinCode: '', joinKey: 'qualquer' }))
+    await assertFails(updateDoc(doc(old, 'tableSessions', 'c1'), { tabId: 'tab2', joinCode: '', joinKey: '' }))
+  })
+
+  it('counts the tries of names and codes together: 3 in 3 hours', async () => {
+    await tableOf('marcos')
+    const db = await scan('b1')
+    await assertSucceeds(tryName(db, 'b1', 1, 'a'))
+    const first = (await getDoc(doc(db, 'joinTries', 'b1'))).data()!.firstAt
+    await assertSucceeds(tryName(db, 'b1', 2, 'b', first))
+    await assertSucceeds(setDoc(doc(db, 'joinTries', 'b1'), { code: '1234', tries: 3, firstAt: first }))
+    await assertFails(tryName(db, 'b1', 4, 'marcos', first))
+    await assertFails(setDoc(doc(db, 'joinTries', 'b1'), { code: 'x'.repeat(41), tries: 3, firstAt: first }))
+  })
+
+  it('keeps the saved name unreadable for someone who is not in the table', async () => {
+    await tableOf('marcos')
+    const stranger = await scan('s1')
+    await assertFails(getDoc(doc(stranger, 'tabCodes', 'tab1')))
+    await assertFails(getDocs(collection(stranger, 'tabCodes')))
+  })
+
+  it('still lets the code join the table, and the saved name is optional and short', async () => {
+    await tableOf('marcos')
+    const db = await scan('b1')
+    await assertSucceeds(setDoc(doc(db, 'joinTries', 'b1'), { code: '1234', tries: 1, firstAt: serverTimestamp() }))
+    await assertSucceeds(updateDoc(doc(db, 'tableSessions', 'b1'), { tabId: 'tab1', joinCode: '1234', joinKey: '' }))
+    const long = await scan('h2')
+    await assertFails(claimBatch(long, 'h2', 'tab9', 2, '5678', 'x'.repeat(41)))
+    await assertSucceeds(claimBatch(long, 'h2', 'tab9', 2, '5678', 'x'.repeat(40)))
   })
 })

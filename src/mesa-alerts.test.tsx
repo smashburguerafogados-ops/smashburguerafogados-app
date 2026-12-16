@@ -91,11 +91,11 @@ describe('alertas do painel da mesa', () => {
 })
 
 describe('folha de QR Codes', () => {
-  it('tem só Gerar QrCodes e a seta de voltar, sem imprimir, copiar nem texto de ajuda', async () => {
+  it('tem só a seta de voltar, sem gerar novos, imprimir, copiar nem texto de ajuda', async () => {
     vi.useRealTimers()
     const onClose = vi.fn()
-    render(<QrSheet token="abc" openTables={2} origin="https://x.test" busy={false} onNewToken={() => undefined} onClose={onClose} />)
-    expect(screen.getByRole('button', { name: 'Gerar QrCodes' })).toBeVisible()
+    render(<QrSheet token="abc" openTables={2} origin="https://x.test" onClose={onClose} />)
+    expect(screen.queryByRole('button', { name: /Gerar/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Imprimir/ })).toBeNull()
     expect(screen.queryByRole('button', { name: /Copiar/ })).toBeNull()
     expect(screen.queryByText(/Imprima e cole/)).toBeNull()

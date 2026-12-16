@@ -339,9 +339,41 @@ export function needsApproval(tab: Tab, orders: TableOrder[]): boolean {
   return !orders.some((order) => order.tabId === tab.id && (order.status === 'preparo' || order.status === 'pronto'))
 }
 
-/** The admin generated a new QR after this phone scanned: the old one no longer works. */
-export function qrChanged(session: Pick<TableSession, 'startedAtMs'> | null, qrChangedAtMs: number | null): boolean {
-  return Boolean(session && session.startedAtMs !== null && qrChangedAtMs !== null && qrChangedAtMs > session.startedAtMs)
+/** Any table QR opens the app now, so a QR can no longer go stale. Kept so old callers still compile. */
+export function qrChanged(_session: Pick<TableSession, 'startedAtMs'> | null, _qrChangedAtMs: number | null): boolean {
+  return false
+}
+
+/**
+ * The name a second person types to join a table, and the key the host is saved under (not the same as nameKey, which only merges one person typed twice):
+ * no accents, no capitals, no punctuation, one space between words. "João  da Silva" and
+ * "joao da silva" are the same name.
+ */
+export function masterKey(name: string): string {
+  return name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9 ]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40)
+}
+
+function titleCase(name: string): string {
+  return name.toLowerCase().replace(/(^|\s)(\p{L})/gu, (_all, space: string, letter: string) => space + letter.toUpperCase())
+}
+
+/**
+ * How someone who joined by the master's name shows up on orders and the bill: "Marcos (Calita)".
+ * The master joining his own table (staff seated him) keeps just his name.
+ */
+export function joinerLabel(masterTyped: string, own: string): string {
+  const ownName = own.trim().replace(/\s+/g, ' ')
+  const master = titleCase(masterTyped.trim().replace(/\s+/g, ' '))
+  if (masterKey(ownName) === masterKey(master)) return ownName.slice(0, 40)
+  const tail = ` (${ownName})`
+  return (master.slice(0, Math.max(1, 40 - tail.length)) + tail).slice(0, 40)
 }
 
 export function formatClock(ms: number | null): string {

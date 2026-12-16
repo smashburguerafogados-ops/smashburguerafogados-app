@@ -37,7 +37,7 @@ import {
   type SalonStatus,
   type StaffCall,
 } from './shared'
-import { makeJoinCode, splitLines, type Tab, type TableOrder, type TableSession, type TableSlot } from './logic'
+import { joinerLabel, makeJoinCode, masterKey, splitLines, type Tab, type TableOrder, type TableSession, type TableSlot } from './logic'
 
 export { TableTaken, cleanName, millis, parseCall, parseSession, parseSlot, parseTab, parseTableOrder }
 export type { CallReason, SalonStatus, StaffCall }
@@ -134,7 +134,7 @@ export async function startSession(uid: string, name: string, token: string, kee
 
 /** After the atendimento closes, the phone starts over on its next scan. */
 export async function forgetTab(uid: string): Promise<void> {
-  await updateDoc(doc(db, 'tableSessions', uid), { tabId: '', joinCode: '' })
+  await updateDoc(doc(db, 'tableSessions', uid), { tabId: '', joinCode: '', joinKey: '' })
 }
 
 function newTab(hostUid: string, table: number) {
@@ -154,13 +154,13 @@ function newTab(hostUid: string, table: number) {
   }
 }
 
-export async function takeTable(uid: string, number: number): Promise<string> {
+export async function takeTable(uid: string, number: number, hostName: string): Promise<string> {
   const tabRef = doc(collection(db, 'tabs'))
   try {
     await runTransaction(db, async (transaction) => {
       await assertFree(db, transaction, number)
       transaction.set(tabRef, newTab(uid, number))
-      transaction.set(doc(db, 'tabCodes', tabRef.id), { code: makeJoinCode(), hostUid: uid })
+      transaction.set(doc(db, 'tabCodes', tabRef.id), { code: makeJoinCode(), hostUid: uid, masterKey: masterKey(hostName) })
       transaction.set(doc(db, 'tables', String(number)), { number, tabId: tabRef.id, seatedAt: serverTimestamp() })
       transaction.update(doc(db, 'tableSessions', uid), { tabId: tabRef.id, joinCode: '' })
     })
@@ -172,11 +172,11 @@ export async function takeTable(uid: string, number: number): Promise<string> {
 }
 
 /** No free table: a new atendimento waits in the queue and can already order. */
-export async function joinQueue(uid: string): Promise<string> {
+export async function joinQueue(uid: string, hostName: string): Promise<string> {
   const tabRef = doc(collection(db, 'tabs'))
   const batch = writeBatch(db)
   batch.set(tabRef, newTab(uid, 0))
-  batch.set(doc(db, 'tabCodes', tabRef.id), { code: makeJoinCode(), hostUid: uid })
+  batch.set(doc(db, 'tabCodes', tabRef.id), { code: makeJoinCode(), hostUid: uid, masterKey: masterKey(hostName) })
   batch.update(doc(db, 'tableSessions', uid), { tabId: tabRef.id, joinCode: '' })
   await batch.commit()
   return tabRef.id
@@ -184,15 +184,12 @@ export async function joinQueue(uid: string): Promise<string> {
 
 export class JoinRefused extends Error {}
 
-/** Tries of the table code a phone gets in JOIN_WINDOW_MS. The rules count them too. */
-export const JOIN_TRIES = 5
+/** Tries of the table code or master name a phone gets in JOIN_WINDOW_MS. The rules count them too. */
+export const JOIN_TRIES = 3
 export const JOIN_WINDOW_MS = 3 * 60 * 60 * 1000
 
-/**
- * Joins the atendimento at table `number` with the code its host sees. Each
- * try is recorded first in joinTries/{uid}; the session then needs the same code.
- */
-export async function joinTable(uid: string, number: number, code: string, now = Date.now()): Promise<string> {
+/** What a try to join gives back: the atendimento, or the reason it cannot be tried. */
+async function recordJoinTry(uid: string, number: number, attempt: string, now: number): Promise<{ tabId: string; tries: number }> {
   const slotSnap = await getDoc(doc(db, 'tables', String(number)))
   const tabId = slotSnap.exists() ? text((slotSnap.data() as Data).tabId) : ''
   if (!tabId) throw new JoinRefused(`A mesa ${number} não está ocupada.`)
@@ -206,21 +203,51 @@ export async function joinTable(uid: string, number: number, code: string, now =
   const firstAtMs = last ? millis(last.firstAt) : null
   const fresh = !last || firstAtMs === null || now > firstAtMs + JOIN_WINDOW_MS
   const tries = fresh ? 0 : whole(last.tries)
-  if (tries >= JOIN_TRIES) throw new JoinRefused('Muitas tentativas com o código. Chame o atendente.')
-  const clean = code.trim()
+  if (tries >= JOIN_TRIES) throw new JoinRefused('Muitas tentativas. Chame o atendente ou peça o código da mesa ao garçom.')
   try {
-    await setDoc(triesRef, fresh ? { code: clean, tries: 1, firstAt: serverTimestamp() } : { code: clean, tries: tries + 1, firstAt: last.firstAt })
+    await setDoc(triesRef, fresh ? { code: attempt, tries: 1, firstAt: serverTimestamp() } : { code: attempt, tries: tries + 1, firstAt: last.firstAt })
   } catch {
-    throw new JoinRefused('Não foi possível conferir o código. Escaneie o QR Code de novo.')
+    throw new JoinRefused('Não foi possível conferir. Escaneie o QR Code de novo.')
   }
+  return { tabId, tries }
+}
+
+/**
+ * Joins the atendimento at table `number` with the code its host sees. Each
+ * try is recorded first in joinTries/{uid}; the session then needs the same code.
+ */
+export async function joinTable(uid: string, number: number, code: string, now = Date.now()): Promise<string> {
+  const clean = code.trim()
+  const { tabId, tries } = await recordJoinTry(uid, number, clean, now)
   try {
-    await updateDoc(doc(db, 'tableSessions', uid), { tabId, joinCode: clean })
+    await updateDoc(doc(db, 'tableSessions', uid), { tabId, joinCode: clean, joinKey: '' })
   } catch {
     const left = JOIN_TRIES - tries - 1
     throw new JoinRefused(
       left > 0
         ? `Mesa ou código não conferem. Confira com quem pegou a mesa. ${left === 1 ? 'Resta 1 tentativa' : `Restam ${left} tentativas`}.`
         : 'Mesa ou código não conferem. Acabaram as tentativas: chame o atendente.',
+    )
+  }
+  return tabId
+}
+
+/**
+ * Joins the table by the name of the first client. The name is compared without accents or capitals;
+ * the rules do the comparison, so a wrong name never reveals the right one. The phone then shows up as "Master (Own)".
+ */
+export async function joinTableByName(uid: string, number: number, masterTyped: string, own: string, now = Date.now()): Promise<string> {
+  const key = masterKey(masterTyped)
+  if (key.length === 0) throw new JoinRefused('Digite o nome do cliente da mesa.')
+  const { tabId, tries } = await recordJoinTry(uid, number, key, now)
+  try {
+    await updateDoc(doc(db, 'tableSessions', uid), { tabId, joinCode: '', joinKey: key, name: cleanName(joinerLabel(masterTyped, own)) })
+  } catch {
+    const left = JOIN_TRIES - tries - 1
+    throw new JoinRefused(
+      left > 0
+        ? `O nome não confere. Digite igual ao do primeiro cliente da mesa, ou peça o código da mesa ao garçom. ${left === 1 ? 'Resta 1 tentativa' : `Restam ${left} tentativas`}.`
+        : 'O nome não confere e acabaram as tentativas. Chame o atendente ou peça o código da mesa ao garçom.',
     )
   }
   return tabId

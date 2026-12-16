@@ -80,12 +80,12 @@ rules_version = '2';
 //
 // Table app (separate site, same project):
 // tableConfig/salon { openTables } is public; only an admin sets how many
-// tables are open. tableConfig/access { token } is the token printed in the
-// QR Codes (one per table plus the entrance one; all carry the same token).
-// Only an admin reads or rotates it; rotating it ends every table session at
-// once. tableConfig/status { open, qrChangedAt } is public: the table app's
-// own open switch (apart from the delivery switch; the weekly schedule still
-// counts) and when the QR token last changed, so a phone can say "QR trocado".
+// tables are open. Any table QR opens the app: the token printed in it is not
+// checked here, so a QR already stuck on a table never stops working. What
+// keeps a phone out of an occupied table is its master name or its table code
+// (see tabCodes and joinTries). tableConfig/status { open } is public: the
+// table app's own open switch (apart from the delivery switch; the weekly
+// schedule still counts).
 // tableConfig/prices { products: { id: { cents, extras: { id: cents } } } } is
 // the admin's copy of the menu prices, kept by the table admin panel. When
 // it exists, table orders are checked against it.
@@ -124,9 +124,13 @@ rules_version = '2';
 // paid (pix, cartao or dinheiro), for the total saved on the closed
 // atendimento. "Não pago" and "Cortesia" stay out. Reopening the atendimento
 // removes it (the refund); closing again records it again.
-// joinTries/{uid} is the last table code a phone tried. Joining a table needs
-// it to match, and a phone gets 5 tries every 3 hours. Phones without the
-// document still join as before.
+// joinTries/{uid} is the last table code or master name a phone tried. Joining
+// a table needs it to match, and a phone gets 3 tries every 3 hours. Phones
+// without the document still join as before.
+// tabCodes/{tabId}.masterKey is the name of the first client of the table,
+// without accents, capitals or punctuation. A second person joins by typing it
+// (session.joinKey) instead of the 4-digit code; only the host, members, staff
+// and the admin read it, so the rules compare it and the phone never sees it.
 // tableCalls/{uid} is a phone calling the staff (the table it scanned is
 // taken, or it wants a waiter). The admin reads and clears it.
 // Names typed by customers cannot carry control or text-direction characters.
@@ -383,10 +387,6 @@ service cloud.firestore {
       return /databases/$(database)/documents/tableSessions/$(uid);
     }
 
-    function tableToken() {
-      return get(/databases/$(database)/documents/tableConfig/access).data.token;
-    }
-
     function staffPath(uid) {
       return /databases/$(database)/documents/staffSessions/$(uid);
     }
@@ -412,8 +412,7 @@ service cloud.firestore {
     }
 
     function liveSession(session) {
-      return session.token == tableToken()
-        && request.time < session.startedAt + duration.value(30, 'm');
+      return request.time < session.startedAt + duration.value(30, 'm');
     }
 
     function tabMember(tabId) {
@@ -481,17 +480,23 @@ service cloud.firestore {
           && get(/databases/$(database)/documents/tabCodes/$(data.tabId)).data.code == data.joinCode
           && get(tabPath(data.tabId)).data.state != 'fechado'
           && !(request.auth.uid in get(tabPath(data.tabId)).data.get('removed', []))
-          && joinTryOk(data.joinCode));
+          && joinTryOk(data.joinCode))
+        || (data.get('joinKey', '').size() > 0
+          && get(/databases/$(database)/documents/tabCodes/$(data.tabId)).data.get('masterKey', '') == data.joinKey
+          && get(tabPath(data.tabId)).data.state != 'fechado'
+          && !(request.auth.uid in get(tabPath(data.tabId)).data.get('removed', []))
+          && joinTryOk(data.joinKey));
     }
 
     function sessionWrite(uid) {
       let data = request.resource.data;
       return signedInAs(uid)
-        && data.keys().hasOnly(['name', 'token', 'startedAt', 'tabId', 'joinCode'])
+        && data.keys().hasOnly(['name', 'token', 'startedAt', 'tabId', 'joinCode', 'joinKey'])
         && cleanName(data.name)
         && data.tabId is string
         && data.joinCode is string
-        && data.token == tableToken()
+        && data.get('joinKey', '') is string
+        && data.token is string
         && (data.startedAt == request.time
           || (resource != null
             && data.startedAt == resource.data.startedAt
@@ -646,7 +651,9 @@ service cloud.firestore {
     match /tabCodes/{tabId} {
       allow read: if isAdmin() || isStaff();
       allow create: if isStaff()
-        && request.resource.data.keys().hasOnly(['code', 'hostUid'])
+        && request.resource.data.keys().hasOnly(['code', 'hostUid', 'masterKey'])
+        && request.resource.data.get('masterKey', '') is string
+        && request.resource.data.get('masterKey', '').size() <= 40
         && request.resource.data.hostUid == request.auth.uid
         && request.resource.data.code is string
         && request.resource.data.code.matches('[0-9]{4}')
@@ -655,7 +662,9 @@ service cloud.firestore {
       allow read: if request.auth != null && resource.data.hostUid == request.auth.uid;
       allow read: if tabMember(tabId);
       allow create: if request.auth != null
-        && request.resource.data.keys().hasOnly(['code', 'hostUid'])
+        && request.resource.data.keys().hasOnly(['code', 'hostUid', 'masterKey'])
+        && request.resource.data.get('masterKey', '') is string
+        && request.resource.data.get('masterKey', '').size() <= 40
         && request.resource.data.hostUid == request.auth.uid
         && request.resource.data.code is string
         && request.resource.data.code.matches('[0-9]{4}')
@@ -875,11 +884,12 @@ service cloud.firestore {
       return signedInAs(uid)
         && data.keys().hasOnly(['code', 'tries', 'firstAt'])
         && data.code is string
-        && data.code.matches('[0-9]{4}')
+        && data.code.size() > 0
+        && data.code.size() <= 40
         && liveSession(get(sessionPath(uid)).data)
         && (fresh
           ? data.tries == 1 && data.firstAt == request.time
-          : data.tries == resource.data.tries + 1 && data.firstAt == resource.data.firstAt && data.tries <= 5);
+          : data.tries == resource.data.tries + 1 && data.firstAt == resource.data.firstAt && data.tries <= 3);
     }
 
     match /joinTries/{uid} {

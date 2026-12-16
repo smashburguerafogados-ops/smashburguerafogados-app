@@ -102,14 +102,6 @@ export async function saveOpenTables(openTables: number): Promise<void> {
   await setDoc(doc(db, 'tableConfig', 'salon'), { openTables: Math.max(0, Math.min(60, Math.round(openTables))) })
 }
 
-/** A new token ends every table session; tableConfig/status tells the phones the QR changed. */
-export async function saveAccessToken(token: string): Promise<void> {
-  const batch = writeBatch(db)
-  batch.set(doc(db, 'tableConfig', 'access'), { token })
-  batch.set(doc(db, 'tableConfig', 'status'), { qrChangedAt: serverTimestamp() }, { merge: true })
-  await batch.commit()
-}
-
 export function watchCalls(onNext: (calls: StaffCall[]) => void, onError: () => void): () => void {
   return onSnapshot(
     collection(db, 'tableCalls'),

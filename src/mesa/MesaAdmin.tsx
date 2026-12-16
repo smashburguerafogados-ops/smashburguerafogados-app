@@ -25,7 +25,6 @@ import {
   reopenTab,
   endAllStaffSessions,
   endStaffSession,
-  saveAccessToken,
   saveStaffAccess,
   saveNames,
   saveOpenTables,
@@ -1090,8 +1089,6 @@ function Panel({ user, desk }: PanelProps) {
           token={token}
           openTables={openTables}
           origin={QR_ORIGIN}
-          busy={busy === 'token'}
-          onNewToken={() => void run('token', () => saveAccessToken(makeToken()), 'Não foi possível gerar o QR Code.')}
           onClose={() => setQrOpen(false)}
         />
       ) : (

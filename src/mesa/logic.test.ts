@@ -5,6 +5,8 @@ import {
   cardStatusText,
   groupByPerson,
   groupByTab,
+  joinerLabel,
+  masterKey,
   nameKey,
   OLD_MS,
   SESSION_MS,
@@ -250,7 +252,8 @@ describe('codes and QR', () => {
   })
 
   it('says the QR changed only when the admin generated one after the scan', () => {
-    expect(qrChanged({ startedAtMs: T0 }, T0 + 1)).toBe(true)
+    // Any table QR opens the app now, so a QR never goes stale.
+    expect(qrChanged({ startedAtMs: T0 }, T0 + 1)).toBe(false)
     expect(qrChanged({ startedAtMs: T0 }, T0 - 1)).toBe(false)
     expect(qrChanged({ startedAtMs: T0 }, null)).toBe(false)
     expect(qrChanged(null, T0)).toBe(false)
@@ -568,5 +571,31 @@ describe('one card per name (groupByPerson)', () => {
     const [group] = groupByPerson(mesa, [round('1', 'a', 'Jam', 'recusado', 100, 0, 'Sem estoque'), round('2', 'a', 'Jam', 'recusado', 100, 1, 'Fechou a cozinha')])
     expect(group.endedBy).toBe('2')
     expect(groupByPerson(mesa, [round('1', 'a', 'Jam', 'preparo', 100, 0)])[0].endedBy).toBe('')
+  })
+})
+
+describe('nome do cliente da mesa', () => {
+  it('ignora acento, maiúscula, pontuação e espaço a mais', () => {
+    expect(masterKey('  João   da Silva ')).toBe('joao da silva')
+    expect(masterKey('JOAO DA SILVA')).toBe('joao da silva')
+    expect(masterKey("Ana-Maria D'Ávila")).toBe('ana maria d avila')
+    expect(masterKey('   ')).toBe('')
+  })
+
+  it('mostra quem entrou pelo nome do primeiro cliente como "Marcos (Calita)"', () => {
+    expect(joinerLabel('marcos', 'Calita')).toBe('Marcos (Calita)')
+    expect(joinerLabel('joão da silva', 'Ana')).toBe('João Da Silva (Ana)')
+    expect(joinerLabel('CÂMILA', 'Calita')).toBe('Câmila (Calita)')
+  })
+
+  it('o próprio cliente que o garçom sentou fica só com o nome', () => {
+    expect(joinerLabel('marcos', 'Marcos')).toBe('Marcos')
+    expect(joinerLabel('JOÃO', 'joao')).toBe('joao')
+  })
+
+  it('cabe nos 40 caracteres do nome', () => {
+    const label = joinerLabel('a'.repeat(60), 'Calita')
+    expect(label.length).toBeLessThanOrEqual(40)
+    expect(label.endsWith('(Calita)')).toBe(true)
   })
 })
