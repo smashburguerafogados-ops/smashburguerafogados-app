@@ -327,7 +327,10 @@ export function MesaApp() {
       await startSession(uid, name, token, keep)
       setScanned(true)
     } catch (failure) {
-      setError('Não foi possível abrir a mesa. Confira a internet e escaneie o QR Code de novo.')
+      // The code (permission-denied, unavailable...) tells the staff whether it is the rules or the connection.
+      const code = String((failure as { code?: unknown } | null)?.code ?? '').replace(/^firestore\//, '')
+      console.error('mesa: could not start the session', failure)
+      setError(`Não foi possível abrir a mesa. Confira a internet e escaneie o QR Code de novo.${code ? ` (${code})` : ''}`)
     } finally {
       setBusy('')
     }
