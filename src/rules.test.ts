@@ -170,10 +170,17 @@ describe('firestore.rules', () => {
 
   it('times table sessions by the server clock, 30 minutes from the scan', () => {
     const session = rules.slice(rules.indexOf('function sessionWrite('), rules.indexOf('match /tableSessions/'))
-    expect(session).toContain('data.token == tableToken()')
+    // Any table QR opens the app: the token printed in it is not compared with the saved one.
+    expect(rules).not.toContain('tableToken()')
+    expect(session).toContain('data.token is string')
     expect(session).toContain('data.startedAt == request.time')
     expect(session).toContain("request.time < resource.data.startedAt + duration.value(30, 'm')")
     expect(rules).toContain("request.time < session.startedAt + duration.value(30, 'm')")
+    // A second person joins by the master name (compared by the rules, never readable) or by the 4-digit code.
+    expect(rules).toContain("data.get('joinKey', '').size() > 0")
+    expect(rules).toContain("get(/databases/$(database)/documents/tabCodes/$(data.tabId)).data.get('masterKey', '') == data.joinKey")
+    expect(rules).toContain('joinTryOk(data.joinKey)')
+    expect(rules).toContain('data.tries <= 3')
     const sessions = block('tableSessions')
     expect(sessions).toContain('allow read: if signedInAs(uid);')
     expect(sessions).toContain('allow create, update: if sessionWrite(uid);')

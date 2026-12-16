@@ -171,7 +171,7 @@ npm run build:mesa     # dist-mesa/
 npm run test:rules     # firestore.rules on the Firestore emulator (needs Java 21)
 ```
 
-The customer scans the salon QR (`/?t=<token>`), types a name (anonymous login) and takes the lowest free table or joins the queue. Each phone may order for 30 minutes from its scan, timed by the server clock in the rules. A table that never ordered is released 30 minutes after sitting. Others join a table with its number and 4-digit code. The panel at `/admin` (same admin login) sets the open tables, generates the QR, accepts orders, answers bill requests and closes the atendimento, which goes to `faturamento` with `origem: 'mesa'`.
+Any table QR opens the app (`/?m=<table>`; the old `t=<token>` is no longer checked, so QRs already stuck on the tables keep working). The customer scans it, types a name (anonymous login) and takes the lowest free table or joins the queue. Each phone may order for 30 minutes from its scan, timed by the server clock in the rules. A table that never ordered is released 30 minutes after sitting. Others join an occupied table by typing the name of its first client (accents and capitals do not matter, 3 tries every 3 hours), or with the table's 4-digit code that the employee or admin reads out. The panel at `/admin` (same admin login) sets the open tables, prints the QR sheet, accepts orders, answers bill requests and closes the atendimento, which goes to `faturamento` with `origem: 'mesa'`.
 
 Anonymous logins cannot read or write any delivery collection.
 

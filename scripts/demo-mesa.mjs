@@ -148,8 +148,10 @@ async function seed() {
       ...(attendant ? { attendant, clientName: name } : {}),
     })
     await put(`tables/${table}`, { number: table, tabId, seatedAt: ago(minutes) })
-    if (attendant) await put(`tabCodes/${tabId}`, { code: String(1000 + table * 111), hostUid })
-    else await put(`tableSessions/${hostUid}`, { name, startedAt: ago(minutes), tabId, joinCode: String(1000 + table * 111) })
+    const key = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim()
+    // masterKey is the name a second person types to join the table (no accents, no capitals).
+    await put(`tabCodes/${tabId}`, { code: String(1000 + table * 111), hostUid, masterKey: key })
+    if (!attendant) await put(`tableSessions/${hostUid}`, { name, startedAt: ago(minutes), tabId, joinCode: String(1000 + table * 111) })
     let index = 0
     for (const [status, minutesAgo, items] of orders) {
       index += 1

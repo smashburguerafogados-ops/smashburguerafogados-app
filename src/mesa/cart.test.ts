@@ -19,12 +19,15 @@ describe('scan token', () => {
     expect(takeScan()).toEqual({ token: '', table: 0 })
   })
 
-  it('reads the table of a table QR and ignores a table without token or out of range', () => {
+  it('reads the table of a table QR, with any token or none, and ignores a table out of range', () => {
     window.history.replaceState(null, '', '/?t=abc123&m=7')
     expect(takeScan()).toEqual({ token: 'abc123', table: 7 })
     expect(window.location.search).toBe('')
+    // A QR printed before any token, or with an old one, still opens its table.
     window.history.replaceState(null, '', '/?m=7')
-    expect(takeScan()).toEqual({ token: '', table: 0 })
+    expect(takeScan()).toEqual({ token: 'qr', table: 7 })
+    window.history.replaceState(null, '', '/?t=token-antigo&m=3')
+    expect(takeScan()).toEqual({ token: 'token-antigo', table: 3 })
     window.history.replaceState(null, '', '/?t=abc&m=99')
     expect(takeScan()).toEqual({ token: 'abc', table: 0 })
     window.history.replaceState(null, '', '/?t=abc&m=2.5')

@@ -15,7 +15,7 @@ import {
 import { cartTotal, type CartLine } from '../lib/menu'
 import { db } from './firebase'
 import { TableTaken, assertFree, cleanName, dataOf, millis, parseTableOrder, text, type Docs } from './shared'
-import { countsAsRevenue, makeJoinCode, splitLines, type Tab, type TableOrder, type TableOrderItem, type TableSlot } from './logic'
+import { countsAsRevenue, makeJoinCode, masterKey, splitLines, type Tab, type TableOrder, type TableOrderItem, type TableSlot } from './logic'
 
 /**
  * The employee side. An employee's phone logs in anonymously like a customer's, then proves it scanned
@@ -101,7 +101,7 @@ export async function seatClient(staff: { uid: string; name: string }, clientNam
         attendant: staff.name,
         clientName: cleanName(clientName),
       })
-      transaction.set(doc(db, 'tabCodes', tabRef.id), { code: makeJoinCode(), hostUid: staff.uid })
+      transaction.set(doc(db, 'tabCodes', tabRef.id), { code: makeJoinCode(), hostUid: staff.uid, masterKey: masterKey(clientName) })
       transaction.set(doc(db, 'tables', String(number)), { number, tabId: tabRef.id, seatedAt: serverTimestamp() })
     })
   } catch (error) {

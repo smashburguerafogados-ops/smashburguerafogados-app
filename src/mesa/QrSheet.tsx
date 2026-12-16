@@ -17,8 +17,6 @@ type QrSheetProps = {
   token: string
   openTables: number
   origin: string
-  busy: boolean
-  onNewToken: () => void
   onClose: () => void
 }
 
@@ -26,43 +24,28 @@ type QrSheetProps = {
  * The sheet to print: one QR per open table, each labelled "Mesa N", plus the
  * entrance QR for whoever has no table yet (next free table or the queue).
  */
-export function QrSheet({ token, openTables, origin, busy, onNewToken, onClose }: QrSheetProps) {
+export function QrSheet({ token, openTables, origin, onClose }: QrSheetProps) {
   const tables = Array.from({ length: openTables }, (_, index) => index + 1)
-  const entrance = token ? scanUrl(origin, token) : ''
+  // Any QR opens the app, so a sheet works even before a token was ever saved. A saved token keeps the stuck QRs identical.
+  const qrToken = token || 'qr'
+  const entrance = scanUrl(origin, qrToken)
   return (
     <section className="qr-sheet" aria-labelledby="qr-sheet-title">
       <div className="qr-sheet__head no-print">
         <p className="eyebrow">Salão</p>
         <h2 id="qr-sheet-title">QR Codes das mesas</h2>
-        {!token && <p className="muted">Gere o QR Code para imprimir a folha.</p>}
         <div className="actions">
-          <button
-            type="button"
-            className={token ? 'btn btn--ghost' : 'btn'}
-            disabled={busy}
-            onClick={() => {
-              if (
-                token &&
-                !window.confirm('Gerar novos QR Codes? Os impressos param de funcionar e quem está no salão precisa escanear o novo.')
-              )
-                return
-              onNewToken()
-            }}
-          >
-            Gerar QrCodes
-          </button>
           <button type="button" className="btn btn--ghost qr-sheet__back" aria-label="Voltar ao painel" onClick={onClose}>
             <span aria-hidden="true">←</span>
           </button>
         </div>
-        {token && openTables === 0 && <p className="alert">Nenhuma mesa aberta. Abra as mesas na aba Mesas.</p>}
+        {openTables === 0 && <p className="alert">Nenhuma mesa aberta. Abra as mesas na aba Mesas.</p>}
       </div>
-      {token && (
-        <ul className="qr-sheet__grid">
+      <ul className="qr-sheet__grid">
           {tables.map((number) => (
             <li key={number} className="qr-card" data-testid="qr-card">
               <strong className="qr-card__title">Mesa {number}</strong>
-              <QrImage text={scanUrl(origin, token, number)} label={`QR Code da Mesa ${number}`} />
+              <QrImage text={scanUrl(origin, qrToken, number)} label={`QR Code da Mesa ${number}`} />
               <span className="qr-card__hint">Escaneie para pedir</span>
             </li>
           ))}
@@ -72,7 +55,6 @@ export function QrSheet({ token, openTables, origin, busy, onNewToken, onClose }
             <span className="qr-card__hint">Mesa livre ou fila de espera</span>
           </li>
         </ul>
-      )}
     </section>
   )
 }

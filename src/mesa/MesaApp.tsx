@@ -33,6 +33,7 @@ import {
   forgetTab,
   joinQueue,
   joinTable,
+  joinTableByName,
   leaveQueue,
   placeTableOrder,
   requestBill,
@@ -65,12 +66,12 @@ import {
   type TableSession,
   type TableSlot,
 } from './logic'
-import { ChoiceStep, FreeTableStep, JoinStep, NameStep, ScanNotice, TakenTableStep } from './MesaSteps'
+import { ChoiceStep, FreeTableStep, JoinNameStep, JoinStep, NameStep, ScanNotice, TakenTableStep } from './MesaSteps'
 import { ExitPopup, PlacedPopup, SeatedPopup, TableCard, TableCartSheet, TableStatusSheet, type TableView } from './MesaSheets'
 import { useNow } from './useNow'
 import { useOnline } from './useOnline'
 
-type Step = 'name' | 'scan' | 'join' | 'menu'
+type Step = 'name' | 'scan' | 'join' | 'joinName' | 'menu'
 type Feed = 'salon' | 'tables' | 'tabs'
 type Sheet = 'cart' | 'status' | 'placed' | null
 
@@ -326,11 +327,7 @@ export function MesaApp() {
       await startSession(uid, name, token, keep)
       setScanned(true)
     } catch (failure) {
-      setError(
-        (failure as { code?: unknown } | null)?.code === 'permission-denied'
-          ? 'Este QR Code foi trocado e não vale mais. Escaneie o QR Code novo da mesa.'
-          : 'Não foi possível validar o QR Code. Confira a internet e escaneie de novo.',
-      )
+      setError('Não foi possível abrir a mesa. Confira a internet e escaneie o QR Code de novo.')
     } finally {
       setBusy('')
     }
@@ -346,18 +343,18 @@ export function MesaApp() {
         await seatFromQueue(activeTab.id, choice.table)
       } else if (choice.kind === 'free') {
         if (tabId) await forgetTab(uid)
-        await takeTable(uid, choice.table)
+        await takeTable(uid, choice.table, session?.name ?? '')
       } else {
         if (tabId) await forgetTab(uid)
         if (newcomerTable !== null) {
           try {
-            await takeTable(uid, newcomerTable)
+            await takeTable(uid, newcomerTable, session?.name ?? '')
           } catch (failure) {
             if (!(failure instanceof TableTaken)) throw failure
-            await joinQueue(uid)
+            await joinQueue(uid, session?.name ?? '')
           }
         } else {
-          await joinQueue(uid)
+          await joinQueue(uid, session?.name ?? '')
         }
       }
       setStep('menu')
@@ -379,6 +376,21 @@ export function MesaApp() {
     setError('')
     try {
       await joinTable(uid, table, joinCode)
+      setStep('menu')
+    } catch (failure) {
+      setError(failure instanceof JoinRefused ? failure.message : 'Não foi possível entrar na mesa.')
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function joinByName(table: number, masterName: string) {
+    if (!uid || !session) return
+    primeChime()
+    setBusy('join')
+    setError('')
+    try {
+      await joinTableByName(uid, table, masterName, session.name)
       setStep('menu')
     } catch (failure) {
       setError(failure instanceof JoinRefused ? failure.message : 'Não foi possível entrar na mesa.')
@@ -560,6 +572,10 @@ export function MesaApp() {
             called={myCall !== null}
             busy={busy === 'call'}
             error={error}
+            onJoinName={() => {
+              setError('')
+              setStep('joinName')
+            }}
             onJoin={() => {
               setError('')
               setStep('join')
@@ -586,6 +602,27 @@ export function MesaApp() {
             setStep('join')
           }}
           onBrowse={() => setStep('menu')}
+        />
+      </main>
+    )
+  }
+
+  if (step === 'joinName' && choice.kind === 'taken') {
+    return (
+      <main className="mesa-shell">
+        <JoinNameStep
+          table={choice.table}
+          busy={busy === 'join'}
+          error={error}
+          onSubmit={(masterName) => void joinByName(choice.table, masterName)}
+          onUseCode={() => {
+            setError('')
+            setStep('join')
+          }}
+          onBack={() => {
+            setError('')
+            setStep('scan')
+          }}
         />
       </main>
     )

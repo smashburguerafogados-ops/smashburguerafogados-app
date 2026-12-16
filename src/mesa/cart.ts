@@ -59,7 +59,9 @@ export function takeScan(): Scan {
       url.searchParams.delete('m')
       window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
     }
-    return { token, table: token && Number.isInteger(table) && table > 0 && table <= 60 ? table : 0 }
+    const validTable = Number.isInteger(table) && table > 0 && table <= 60 ? table : 0
+    // Any table QR opens the app: the table in the link is enough, with or without the old token.
+    return { token: token || (validTable > 0 ? 'qr' : ''), table: validTable }
   } catch {
     return { token: '', table: 0 }
   }

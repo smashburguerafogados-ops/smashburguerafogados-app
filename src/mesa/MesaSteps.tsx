@@ -137,6 +137,7 @@ type TakenTableStepProps = {
   called: boolean
   busy: boolean
   error: string
+  onJoinName: () => void
   onJoin: () => void
   onCall: () => void
   onBrowse: () => void
@@ -150,6 +151,7 @@ export function TakenTableStep({
   called,
   busy,
   error,
+  onJoinName,
   onJoin,
   onCall,
   onBrowse,
@@ -161,7 +163,7 @@ export function TakenTableStep({
       <p className="muted">
         {closed
           ? 'Chame o atendente para indicar uma mesa.'
-          : 'Se você está com quem pegou a mesa, peça o código de 4 dígitos e entre na conta deles. Se não, chame o atendente.'}
+          : 'Se você está com quem pegou a mesa, entre na conta deles pelo nome do primeiro cliente. Se não, chame o atendente.'}
       </p>
       {called && (
         <p className="mesa-note" role="status">
@@ -174,8 +176,13 @@ export function TakenTableStep({
         </p>
       )}
       {!closed && (
-        <button type="button" className="btn" disabled={busy} onClick={onJoin}>
-          {`Entrar com o código da Mesa ${table}`}
+        <button type="button" className="btn" disabled={busy} onClick={onJoinName}>
+          Entrar na Mesa {table}
+        </button>
+      )}
+      {!closed && (
+        <button type="button" className="text-btn" disabled={busy} onClick={onJoin}>
+          {`Tenho o código da Mesa ${table}`}
         </button>
       )}
       {!called && (
@@ -187,6 +194,57 @@ export function TakenTableStep({
         Só ver o cardápio
       </button>
     </section>
+  )
+}
+
+type JoinNameStepProps = {
+  table: number
+  busy: boolean
+  error: string
+  onSubmit: (masterName: string) => void
+  onUseCode: () => void
+  onBack: () => void
+}
+
+/**
+ * A second person at an occupied table types the name of the first client. Accents and capitals do not
+ * matter. The app never shows that name; the rules compare it.
+ */
+export function JoinNameStep({ table, busy, error, onSubmit, onUseCode, onBack }: JoinNameStepProps) {
+  const [name, setName] = useState('')
+  const ready = name.trim().length > 0
+
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    if (ready && !busy) onSubmit(name)
+  }
+
+  return (
+    <form className="mesa-step" onSubmit={submit} aria-labelledby="mesa-joinname-title">
+      <p className="eyebrow">Mesa compartilhada</p>
+      <h1 id="mesa-joinname-title">Entrar na Mesa {table}</h1>
+      <p className="muted">
+        Digite o nome do primeiro cliente que entrou na mesa, igual ao dele. Se não souber, peça o código da mesa ao garçom. A conta é uma só.
+      </p>
+      <label className="field">
+        <span>Nome do cliente da mesa</span>
+        <input autoComplete="off" value={name} onChange={(event) => setName(event.target.value)} />
+      </label>
+      {error && (
+        <p className="alert" role="alert">
+          {error}
+        </p>
+      )}
+      <button type="submit" className="btn" disabled={!ready || busy}>
+        {busy ? 'Entrando...' : 'Entrar na mesa'}
+      </button>
+      <button type="button" className="text-btn" disabled={busy} onClick={onUseCode}>
+        Tenho o código da mesa
+      </button>
+      <button type="button" className="btn btn--ghost" onClick={onBack}>
+        Voltar
+      </button>
+    </form>
   )
 }
 
